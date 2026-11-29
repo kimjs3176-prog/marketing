@@ -16,7 +16,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from . import analyzer as az
-from .hwpxio import (HH, HP, OPF, HwpxPackage, cell_paragraphs, iter_cells, local, para_text, parse_xml, run_texts, set_t,
+from .hwpxio import (HC, HH, HP, OPF, HwpxPackage, cell_paragraphs, cell_text, iter_cells, local, para_text, parse_xml, run_texts, set_t,
                      t_text, tables_in, to_bytes)
 
 ROMAN = ["Ⅰ", "Ⅱ", "Ⅲ", "Ⅳ", "Ⅴ", "Ⅵ", "Ⅶ", "Ⅷ", "Ⅸ", "Ⅹ"]
@@ -26,6 +26,29 @@ KOR = "가나다라마바사아자차카타파하"
 DROP_IN_RUN = {"secPr", "ctrl", "pic", "container", "ole", "equation", "rect", "ellipse", "arc", "polygon",
                "curve", "connectLine", "line", "textart", "video", "chart", "compose", "dutmal"}
 KEEP_SECTION_CTRL = {"header", "footer", "pageNum", "pageHiding", "colPr", "newNum"}
+
+
+NUM_RE = re.compile(r"^[\s+\-−△▲▼]*[\d][\d,.]*\s*(%p?|건|개|개사|명|곳|회|배|점|톤|ha|㎡|kg|시간|일|개월|년|"
+                    r"원|천\s?원|만\s?원|백만\s?원|억\s?원|조\s?원)?\s*$")
+LONG_CELL = 24          # 이보다 긴(한글 12자 넘는) 본문 칸은 왼쪽 정렬
+TOTAL_RE = re.compile(r"^\s*(합\s*계|총\s*계|소\s*계|계|total|sum)\s*$", re.I)
+
+
+def _visual_len(text: str) -> int:
+    return sum(2 if ord(ch) > 0x2E7F else 1 for ch in text)
+
+
+def column_widths(rows: list[list[str]], total: int) -> list[int]:
+    """열 너비를 내용 길이에 비례해 나눈다. 아주 짧은 열도 최소 폭은 둔다."""
+    ncol = len(rows[0])
+    weights = []
+    for ci in range(ncol):
+        w = max(_visual_len(r[ci]) for r in rows)
+        weights.append(min(max(w, 6), 40))
+    s_ = sum(weights)
+    widths = [int(total * w / s_) for w in weights]
+    widths[-1] = total - sum(widths[:-1])
+    return widths
 
 
 @dataclass
@@ -132,6 +155,8 @@ class Composer:
         for para in base.paragraphs:
             self.slots.setdefault(para.role, para)
         self._tbl_id = 1000
+        self.header = parse_xml(self.pkg.files["Contents/header.xml"])
+        self._derived: dict = {}
         self.table_protos = [p for p in base.paragraphs if p.role == "table" and p.table]
 
     def _table_proto(self, rows: list[list[str]]) -> az.Para | None:
@@ -243,8 +268,35 @@ class Composer:
                     run.remove(c)
         return el
 
-    def make_table(self, rows: list[list[str]]):
-        rows = [r for r in rows if r] or [[""]]
+    # ------------------------------------------------------------ 표
+    def _cell_map(self, tr) -> dict[int, object]:
+        """원본 행의 칸을 열 번호(colAddr)로 찾을 수 있게 한다 (병합으로 빠진 칸 대비)."""
+        out = {}
+        for i, tc in enumerate(c for c in tr if local(c) == "tc"):
+            addr = next((e for e in tc if local(e) == "cellAddr"), None)
+            out[int(addr.get("colAddr", i)) if addr is not None else i] = tc
+        return out
+
+    @staticmethod
+    def _pick(cells: dict, ci: int, ncol: int):
+        """새 표의 ci 열에 쓸 원본 칸: 첫 열은 첫 열, 마지막 열은 마지막 열, 나머지는 가운데 열."""
+        cols = sorted(cells)
+        if ci == 0 or len(cols) == 1:
+            return cells[cols[0]]
+        if ci == ncol - 1:
+            return cells[cols[-1]]
+        return cells[cols[min(ci, len(cols) - 2)] if len(cols) > 2 else cols[-1]]
+
+    def make_table(self, rows: list[list[str]], caption: str = ""):
+        """직원 원본 표의 칸 모양(머리행·첫 열·본문·합계 행)을 열 위치별로 본떠 새 표를 만든다.
+
+        - 열 너비: 내용 길이(한글 2, 영숫자 1)에 비례
+        - 숫자 칸(420건, 35억 원, +3.2%)은 오른쪽 정렬
+        - 첫 열에서 연달아 같은 값은 세로로 병합
+        - '합계·소계·계' 행은 원본 합계 행 모양, 없으면 굵게(+밝은 머리행 바탕)
+        - caption(예: (단위: 억 원))은 표 위 오른쪽 정렬 줄
+        """
+        rows = [[str(c).strip() for c in r] for r in rows if r] or [[""]]
         ncol = max(len(r) for r in rows)
         rows = [r + [""] * (ncol - len(r)) for r in rows]
         proto = self._table_proto(rows)
@@ -254,53 +306,194 @@ class Composer:
         for t in run_texts(el):
             set_t(t, "")
         tbl = tables_in(el)[0]
-        trs = [tr for tr in tbl if local(tr) == "tr"]
-        head_tc = next(iter_cells(tbl))
-        body_tc = next((tc for tc in trs[1] if local(tc) == "tc"), head_tc) if len(trs) > 1 else head_tc
+        src_rows = [self._cell_map(tr) for tr in tbl if local(tr) == "tr"]
+        src_rows = [r for r in src_rows if r] or [{}]
+        head_src = src_rows[0]
+        total_src = next((r for r in src_rows[1:] if TOTAL_RE.match(cell_text(r[min(r)]))), None)
+        body_src = next((r for r in src_rows[1:] if r is not total_src), None) or head_src
+
         sz = tbl.find(f"{{{HP}}}sz")
         total_w = int(sz.get("width", "40000")) if sz is not None else 40000
-        col_w = total_w // ncol
-        total_h = 0
-        anchor = trs[0].getprevious()
-        for tr in trs:
+        widths = column_widths(rows, total_w)
+
+        # 첫 열 세로 병합 범위
+        span = [1] * len(rows)
+        covered = [False] * len(rows)
+        ri = 1
+        while ri < len(rows):
+            j = ri + 1
+            while (j < len(rows) and ncol > 1 and rows[ri][0] and rows[j][0] == rows[ri][0]
+                   and not TOTAL_RE.match(rows[ri][0])):
+                j += 1
+            span[ri] = j - ri
+            for k in range(ri + 1, j):
+                covered[k] = True
+            ri = j
+
+        # 긴 설명이 있는 열은 열 전체를 왼쪽 정렬 (칸마다 정렬이 달라지지 않게)
+        long_cols = {ci for ci in range(ncol)
+                     if any(_visual_len(r[ci]) > LONG_CELL for r in rows[1:]) and
+                     not all(NUM_RE.match(r[ci]) or not r[ci] for r in rows[1:])}
+        # 합계 행: 첫 칸 뒤의 빈 칸은 가로로 합친다 (합계 | 빈칸 | 388건 → [합계 2칸] | 388건)
+        col_span = [1] * len(rows)
+        for ri, row in enumerate(rows):
+            if ri and TOTAL_RE.match(row[0]):
+                k = 1
+                while k < ncol - 1 and not row[k]:
+                    k += 1
+                col_span[ri] = k
+
+        anchor = None
+        for tr in [tr for tr in tbl if local(tr) == "tr"]:
+            anchor = anchor if anchor is not None else tr.getprevious()
             tbl.remove(tr)
+        heights = []
         new_trs = []
         for ri, row in enumerate(rows):
+            is_head = ri == 0
+            is_total = not is_head and bool(TOTAL_RE.match(row[0]))
+            src = head_src if is_head else (total_src if is_total and total_src else body_src)
             tr = tbl.makeelement(f"{{{HP}}}tr", {})
+            row_h = 0
             for ci, value in enumerate(row):
-                tc = copy.deepcopy(head_tc if ri == 0 else body_tc)
-                tc.set("header", "1" if ri == 0 else "0")
+                if ci == 0 and covered[ri]:
+                    continue
+                if 0 < ci < col_span[ri]:
+                    continue
+                tc = copy.deepcopy(self._pick(src, ci, ncol))
+                tc.set("header", "1" if is_head else "0")
+                h = 0
                 for e in tc:
-                    if local(e) == "cellAddr":
+                    name = local(e)
+                    if name == "cellAddr":
                         e.set("colAddr", str(ci))
                         e.set("rowAddr", str(ri))
-                    elif local(e) == "cellSpan":
-                        e.set("colSpan", "1")
-                        e.set("rowSpan", "1")
-                    elif local(e) == "cellSz":
-                        e.set("width", str(col_w if ci < ncol - 1 else total_w - col_w * (ncol - 1)))
-                        if ci == 0:
-                            total_h += int(e.get("height", "1800"))
+                    elif name == "cellSpan":
+                        e.set("colSpan", str(col_span[ri] if ci == 0 else 1))
+                        e.set("rowSpan", str(span[ri] if ci == 0 else 1))
+                    elif name == "cellSz":
+                        e.set("width", str(sum(widths[ci:ci + col_span[ri]]) if ci == 0 else widths[ci]))
+                        h = int(e.get("height", "1800"))
+                        e.set("height", str(h))
+                row_h = max(row_h, h)
                 ps = cell_paragraphs(tc)
                 for extra in ps[1:]:
                     extra.getparent().remove(extra)
                 if ps:
-                    fill_paragraph(ps[0], 0, "", value)
+                    p = ps[0]
+                    fill_paragraph(p, 0, "", value)
+                    if not is_head and ci > 0 and NUM_RE.match(value):
+                        p.set("paraPrIDRef", self._derive_para(p.get("paraPrIDRef", "0"), "RIGHT"))
+                    elif not is_head and ci in long_cols and not is_total:      # 긴 설명 열은 왼쪽 정렬
+                        p.set("paraPrIDRef", self._derive_para(p.get("paraPrIDRef", "0"), "LEFT"))
+                    if is_total and total_src is None:
+                        for run in (r for r in p if local(r) == "run"):
+                            run.set("charPrIDRef", self._derive_bold(run.get("charPrIDRef", "0")))
+                        light = self._light_fill_id(head_src)
+                        if light:
+                            tc.set("borderFillIDRef", light)
                 tr.append(tc)
+            heights.append(row_h or 1800)
             new_trs.append(tr)
+        # 병합 칸 높이 = 묶인 행 높이 합
+        for ri, tr in enumerate(new_trs):
+            if span[ri] > 1:
+                first = next(c for c in tr if local(c) == "tc")
+                csz = next(e for e in first if local(e) == "cellSz")
+                csz.set("height", str(sum(heights[ri:ri + span[ri]])))
         for tr in reversed(new_trs):
             if anchor is not None:
                 anchor.addnext(tr)
             else:
                 tbl.insert(0, tr)
-        # addnext 는 역순 삽입이 필요하다 → 위에서 역순으로 넣어 원래 순서가 된다
         tbl.set("rowCnt", str(len(rows)))
         tbl.set("colCnt", str(ncol))
         self._tbl_id += 1
         tbl.set("id", str(self._tbl_id))
         if sz is not None:
-            sz.set("height", str(total_h or int(sz.get("height", "0"))))
+            sz.set("width", str(sum(widths)))
+            sz.set("height", str(sum(heights)))
+        if caption.strip():
+            return [self.make_caption(caption.strip(), self._pick(body_src, 1, ncol)), el]
         return el
+
+    def make_caption(self, text: str, cell=None):
+        """표 위 단위·출처 줄 — 그 표 본문 칸의 글자 서식으로, 오른쪽 정렬."""
+        src = cell_paragraphs(cell)[0] if cell is not None and cell_paragraphs(cell) else None
+        if src is not None:
+            el = copy.deepcopy(src)
+            _sanitize(el)
+            fill_paragraph(el, 0, "", text)
+        else:
+            proto = self._proto("body") or self._proto("note") or next(p for p in self.doc.paragraphs if p.kind == "p")
+            el = self._text_para(proto, None, text)
+        el.set("paraPrIDRef", self._derive_para(el.get("paraPrIDRef", "0"), "RIGHT", indent=False))
+        return el
+
+    # ------------------------------------------------------------ 파생 서식 (header.xml 에 새 모양 추가)
+    def _derive_para(self, pid: str, align: str, indent: bool = True) -> str:
+        key = ("p", pid, align, indent)
+        if key in self._derived:
+            return self._derived[key]
+        props = self.header.find(f".//{{{HH}}}paraProperties")
+        src = next((p for p in props if p.get("id") == pid), None)
+        if src is None:
+            return pid
+        al = src.find(f"{{{HH}}}align")
+        if al is not None and al.get("horizontal") == align and indent:
+            self._derived[key] = pid
+            return pid
+        new = copy.deepcopy(src)
+        nid = str(max(int(p.get("id", "0")) for p in props) + 1)
+        new.set("id", nid)
+        if new.find(f"{{{HH}}}align") is not None:
+            new.find(f"{{{HH}}}align").set("horizontal", align)
+        if not indent:
+            for mg in new.iter(f"{{{HH}}}margin"):
+                for c in mg:
+                    if local(c) in ("left", "intent"):
+                        c.set("value", "0")
+        props.append(new)
+        props.set("itemCnt", str(len(props)))
+        self._derived[key] = nid
+        return nid
+
+    def _derive_bold(self, cid: str) -> str:
+        key = ("c", cid)
+        if key in self._derived:
+            return self._derived[key]
+        props = self.header.find(f".//{{{HH}}}charProperties")
+        src = next((c for c in props if c.get("id") == cid), None)
+        if src is None or src.find(f"{{{HH}}}bold") is not None:
+            return cid
+        new = copy.deepcopy(src)
+        nid = str(max(int(c.get("id", "0")) for c in props) + 1)
+        new.set("id", nid)
+        bold = new.makeelement(f"{{{HH}}}bold", {})
+        anchor = next((c for c in new if local(c) in ("underline", "strikeout", "outline", "shadow")), None)
+        if anchor is not None:
+            anchor.addprevious(bold)
+        else:
+            new.append(bold)
+        props.append(new)
+        props.set("itemCnt", str(len(props)))
+        self._derived[key] = nid
+        return nid
+
+    def _light_fill_id(self, head_cells: dict) -> str | None:
+        """머리행 바탕색이 밝으면 그 테두리/바탕 id (합계 행 강조용)."""
+        if not head_cells:
+            return None
+        bid = head_cells[min(head_cells)].get("borderFillIDRef")
+        for b in self.header.iter(f"{{{HH}}}borderFill"):
+            if b.get("id") == bid:
+                wb = next(b.iter(f"{{{HC}}}winBrush"), None)
+                color = (wb.get("faceColor") if wb is not None else "") or ""
+                if re.fullmatch(r"#[0-9A-Fa-f]{6}", color):
+                    r, g, b_ = (int(color[i:i + 2], 16) for i in (1, 3, 5))
+                    if 0.299 * r + 0.587 * g + 0.114 * b_ > 180:
+                        return bid
+        return None
 
     # ------------------------------------------------------------ 조립
     def has_lead_banner(self) -> bool:
@@ -366,7 +559,7 @@ class Composer:
             elif b.kind == "note":
                 el = self.make_note(b.text)
             elif b.kind == "table":
-                el = self.make_table(b.rows)
+                el = self.make_table(b.rows, b.text)
             elif b.kind == "empty":
                 el = self.make_empty()
             else:
@@ -424,7 +617,7 @@ class Composer:
                     for ref in spine:
                         if ref.get("idref") == old_id:
                             ref.set("idref", "section0")
-        header = files["Contents/header.xml"]
+        header = to_bytes(self.header)
         header = re.sub(rb'secCnt="\d+"', b'secCnt="1"', header, count=1)
         files["Contents/header.xml"] = header
 

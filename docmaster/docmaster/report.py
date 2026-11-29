@@ -4,7 +4,7 @@ from __future__ import annotations
 from html import escape
 
 from .analyzer import ALIGN_KO, EmployeeProfile, line_label
-from .composer import Block, number_marker
+from .composer import NUM_RE, Block, number_marker
 
 ACCENT = "#1f5f8b"
 
@@ -103,10 +103,24 @@ def blocks_html(blocks: list[Block], prof: EmployeeProfile) -> str:
         elif b.kind == "note":
             out.append(f'<p style="margin-left:36px;color:#444">※ {t}</p>')
         elif b.kind == "table":
+            if b.text:
+                out.append(f'<p align="right" style="color:#555;font-size:9pt">{t}</p>')
             out.append('<table border="1" cellspacing="0" cellpadding="4" style="border-collapse:collapse">')
-            for i, r in enumerate(b.rows):
+            rows = b.rows
+            for i, r in enumerate(rows):
                 bg = ' style="background:#e8eef5"' if i == 0 else ""
-                out.append(f"<tr{bg}>" + "".join(f"<td>{escape(c) or '&nbsp;'}</td>" for c in r) + "</tr>")
+                cells = []
+                for j, c in enumerate(r):
+                    if j == 0 and i > 1 and c and c == rows[i - 1][0]:
+                        continue                                  # 위 칸과 병합
+                    span = 1
+                    if j == 0 and i > 0:
+                        while i + span < len(rows) and rows[i + span][0] == c and c:
+                            span += 1
+                    align = ' align="right"' if i and j and NUM_RE.match(c) else ""
+                    rs = f' rowspan="{span}"' if span > 1 else ""
+                    cells.append(f"<td{rs}{align}>{escape(c) or '&nbsp;'}</td>")
+                out.append(f"<tr{bg}>" + "".join(cells) + "</tr>")
             out.append("</table>")
         elif b.kind == "empty":
             out.append("<p>&nbsp;</p>")

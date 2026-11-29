@@ -251,3 +251,59 @@ def test_real_hancom_documents(path, tmp_path):
     prof = EmployeeProfile.build("real", [d])
     texts(render(prof, make_blocks(prof, "template")), tmp_path)
     texts(render(prof, offline_draft(prof, "시험 문서")), tmp_path)
+
+
+# ---------------------------------------------------------------- 표 고도화
+GROUP_TABLE = {"kind": "table", "level": 1, "text": "(단위: 건)", "rows": [
+    ["구분", "세부 분야", "2025 실적", "2026 목표"],
+    ["농업과학원", "가공·안전", "132건", "140건"],
+    ["농업과학원", "디지털 품질", "58건", "70건"],
+    ["축산과학원", "사료·영양", "96건", "100건"],
+    ["합계", "", "286건", "310건"]]}
+
+
+def _table_xml(name: str, tmp_path) -> tuple[str, str, list[str]]:
+    from docmaster.drafter import blocks_from_json
+    prof = profiles()[name]
+    blocks = blocks_from_json({"title": "표 시험", "meta": "", "blocks": [GROUP_TABLE]})
+    lines = texts(render(prof, blocks), tmp_path)
+    with zipfile.ZipFile(tmp_path / "out.hwpx") as z:
+        return z.read("Contents/section0.xml").decode(), z.read("Contents/header.xml").decode(), lines
+
+
+@pytest.mark.parametrize("name", ["김보고", "이기획", "박간결"])
+def test_table_merge_widths_alignment(name, tmp_path):
+    import re
+    from lxml import etree
+    sec, header, lines = _table_xml(name, tmp_path)
+    assert "(단위: 건)" in lines                                     # 단위 줄
+    root = etree.fromstring(sec.encode())
+    ns = {"hp": "http://www.hancom.co.kr/hwpml/2011/paragraph"}
+    tbl = root.find(".//hp:tbl", ns)
+    assert tbl.get("rowCnt") == "5" and tbl.get("colCnt") == "4"
+    trs = tbl.findall("hp:tr", ns)
+    assert [len(tr.findall("hp:tc", ns)) for tr in trs] == [4, 4, 3, 4, 3]  # 병합으로 빠진 칸
+    spans = [(tc.find("hp:cellSpan", ns).get("rowSpan"), tc.find("hp:cellSpan", ns).get("colSpan"))
+             for tc in tbl.iter("{%s}tc" % ns["hp"])]
+    assert ("2", "1") in spans and ("1", "2") in spans               # 농업과학원 세로 병합, 합계 가로 병합
+    widths = [int(tc.find("hp:cellSz", ns).get("width")) for tc in trs[0].findall("hp:tc", ns)]
+    assert sum(widths) == int(tbl.find("hp:sz", ns).get("width"))     # 표 폭 유지
+    assert len(set(widths)) > 1                                       # 내용 길이에 따라 열 너비가 다르다
+    # 숫자 칸은 오른쪽 정렬 문단모양, 합계 행은 굵게
+    para_align = dict(re.findall(r'<hh:paraPr id="(\d+)".*?<hh:align horizontal="(\w+)"', header, re.S))
+    num_p = trs[1].findall("hp:tc", ns)[2].find(".//hp:p", ns)
+    assert para_align[num_p.get("paraPrIDRef")] == "RIGHT"
+    total_run = trs[4].findall("hp:tc", ns)[1].find(".//hp:run", ns)
+    bold_ids = set(re.findall(r'<hh:charPr id="(\d+)"(?:(?!</hh:charPr>).)*<hh:bold/>', header, re.S))
+    assert total_run.get("charPrIDRef") in bold_ids
+
+
+def test_column_widths_and_number_regex():
+    from docmaster.composer import NUM_RE, TOTAL_RE, column_widths
+    w = column_widths([["구분", "주요 내용"], ["1단계", "수요기업 발굴 및 과학원별 유망기술 10선 선정"]], 40000)
+    assert sum(w) == 40000 and w[1] > w[0] * 2
+    for ok in ["420건", "35억 원", "+3.2%p", "1,240", "△12건", "31.2억 원"]:
+        assert NUM_RE.match(ok), ok
+    for no in ["2027. 3. ~ 12.", "1단계", "가공·안전", "4억 2천만 원"]:
+        assert not NUM_RE.match(no), no
+    assert TOTAL_RE.match("합 계") and TOTAL_RE.match("소계") and not TOTAL_RE.match("합계 금액 산정")
