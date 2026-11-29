@@ -22,13 +22,13 @@ def _files(patterns: list[str]) -> list[Path]:
     out = []
     for p in patterns:
         out += [Path(x) for x in (glob.glob(p) or [p])]
-    return [p for p in out if p.suffix.lower() == ".hwpx"]
+    return [p for p in out if p.suffix.lower() in (".hwpx", ".hwp")]
 
 
 def _profile(args) -> EmployeeProfile:
     files = _files(args.files)
     if not files:
-        sys.exit("분석할 .hwpx 파일이 없습니다.")
+        sys.exit("분석할 한글 문서(.hwpx, .hwp)가 없습니다.")
     docs = [analyze_document(f) for f in files]
     name = args.name or docs[0].creator or "직원"
     return EmployeeProfile.build(name, docs)
@@ -85,6 +85,10 @@ def main(argv: list[str] | None = None) -> int:
         except DraftError as e:
             print(f"초안 작성 실패: {e}", file=sys.stderr)
             return 2
+    if args.cmd == "draft" and not args.offline:
+        from .facts import missing_facts
+        for fact in missing_facts(req, blocks):
+            print(f"확인 필요: 요청 자료의 '{fact}' 가 초안에 없습니다.", file=sys.stderr)
     data = render(prof, blocks)
     for issue in verify(data):
         print(f"검증 경고: {issue}", file=sys.stderr)

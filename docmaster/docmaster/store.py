@@ -9,6 +9,7 @@ import sys
 from pathlib import Path
 
 from .analyzer import DocProfile, EmployeeProfile, analyze_document
+from .hwpxio import HwpxPackage
 
 APP_NAME = "문서의달인"
 
@@ -83,20 +84,22 @@ class Library:
         target = self.emp_dir / self.add_employee(name)
         errors = []
         for src in map(Path, paths):
-            if src.suffix.lower() != ".hwpx":
-                errors.append(f"{src.name}: HWPX 파일만 넣을 수 있습니다 (HWP는 한글에서 'HWPX'로 다시 저장).")
+            if src.suffix.lower() not in (".hwpx", ".hwp"):
+                errors.append(f"{src.name}: 한글 문서(.hwpx, .hwp)만 넣을 수 있습니다.")
                 continue
             try:
-                analyze_document(src)
+                pkg = HwpxPackage.open(src)              # .hwp 는 여기서 HWPX 로 변환된다
+                analyze_document(src, pkg)
             except Exception as e:  # noqa: BLE001
                 errors.append(f"{src.name}: 분석할 수 없는 문서입니다 ({e}).")
                 continue
-            dst = target / src.name
+            data = src.read_bytes() if src.suffix.lower() == ".hwpx" else pkg.to_bytes()
+            dst = target / f"{src.stem}.hwpx"
             i = 2
-            while dst.exists() and dst.read_bytes() != src.read_bytes():
-                dst = target / f"{src.stem} ({i}){src.suffix}"
+            while dst.exists() and dst.read_bytes() != data:
+                dst = target / f"{src.stem} ({i}).hwpx"
                 i += 1
-            shutil.copy2(src, dst)
+            dst.write_bytes(data)
         self._cache.pop(name, None)
         return errors
 

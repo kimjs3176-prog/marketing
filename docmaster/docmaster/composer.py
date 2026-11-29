@@ -30,6 +30,13 @@ KEEP_SECTION_CTRL = {"header", "footer", "pageNum", "pageHiding", "colPr", "newN
 
 NUM_RE = re.compile(r"^[\s+\-−△▲▼]*[\d][\d,.]*\s*(%p?|건|개|개사|명|곳|회|배|점|톤|ha|㎡|kg|시간|일|개월|년|"
                     r"원|천\s?원|만\s?원|백만\s?원|억\s?원|조\s?원)?\s*$")
+EMPH_RE = re.compile(r"\*\*[^*]+\*\*")
+
+
+def strip_emph(text: str) -> str:
+    return text.replace("**", "")
+
+
 LONG_CELL = 24          # 이보다 긴(한글 12자 넘는) 본문 칸은 왼쪽 정렬
 TOTAL_RE = re.compile(r"^\s*(합\s*계|총\s*계|소\s*계|계|total|sum)\s*$", re.I)
 
@@ -162,6 +169,11 @@ class Composer:
         # 맨 앞 머리 표(결재란·기관 띠)는 본뜰 표에서 뺀다
         self.table_protos = [p for p in base.paragraphs if p.role == "table" and p.table
                              and not (p is base.paragraphs[0])]
+        # 수준별 강조(굵은 핵심어) 글자모양 — 그 직원이 실제로 쓴 모양
+        self.emph_chars: dict[str, str] = {}
+        for p in base.paragraphs:
+            if p.emph and p.role not in self.emph_chars:
+                self.emph_chars[p.role] = p.emph[0]
         self.label_protos = {}
         for p in base.paragraphs:
             if p.role == "label":
@@ -201,6 +213,44 @@ class Composer:
         return el
 
     def _text_para(self, para: az.Para, prefix_key: str | None, content: str, counter: int = 1):
+        el = self._text_para_plain(para, prefix_key, content, counter)
+        if EMPH_RE.search(content):
+            self._apply_emphasis(el, para.role)
+        return el
+
+    def _apply_emphasis(self, el, role: str) -> None:
+        """'**핵심어**' 표시를 그 직원의 강조 글자모양 run 으로 바꾼다 (없으면 본문 글자를 굵게)."""
+        for t in run_texts(el):
+            text = t_text(t)
+            if "**" not in text:
+                continue
+            run = t.getparent()
+            base_id = run.get("charPrIDRef", "0")
+            emph_id = self.emph_chars.get(role) or next(iter(self.emph_chars.values()), None) \
+                or self._derive_bold(base_id)
+            parts = re.split(r"(\*\*[^*]+\*\*)", text)
+            new_runs = []
+            for part in parts:
+                if not part:
+                    continue
+                emph = part.startswith("**") and part.endswith("**") and len(part) > 4
+                r = run.makeelement(f"{{{HP}}}run", {"charPrIDRef": emph_id if emph else base_id})
+                tt = r.makeelement(f"{{{HP}}}t", {})
+                tt.text = part[2:-2] if emph else part.replace("**", "")
+                r.append(tt)
+                new_runs.append(r)
+            # 원래 run 안에 이 글자 요소만 있으면 run 째로 바꾸고, 아니면 글자 요소만 비운 뒤 뒤에 붙인다
+            others = [c for c in run if c is not t]
+            if not others:
+                for r in reversed(new_runs):
+                    run.addnext(r)
+                run.getparent().remove(run)
+            else:
+                set_t(t, "")
+                for r in reversed(new_runs):
+                    run.addnext(r)
+
+    def _text_para_plain(self, para: az.Para, prefix_key: str | None, content: str, counter: int = 1):
         el = self._clone(para)
         old_len = para.marker[2] if para.marker else 0
         if prefix_key is None:
@@ -209,7 +259,21 @@ class Composer:
             lead, sep = _marker_parts(para.text) if para.marker else ("", "")
             mark = number_marker(prefix_key, counter)
             new_prefix = (lead + mark + (sep or " ")) if mark else ""
+        body_char = None
+        if para.emph:          # 원본이 굵은 핵심어로 시작하면 새 내용은 '보통 글자' 조각의 모양으로
+            lens = {}
+            for run in (r for r in el if local(r) == "run"):
+                cid = run.get("charPrIDRef")
+                if cid != para.emph[0]:
+                    lens[cid] = lens.get(cid, 0) + sum(len(t_text(t).strip()) for t in run if local(t) == "t")
+            body_char = max(lens, key=lens.get) if lens else None
         fill_paragraph(el, old_len, new_prefix, content)
+        if body_char:
+            for t in run_texts(el):
+                txt = t_text(t)
+                if txt and txt.strip() and (not new_prefix or txt.strip() != new_prefix.strip()) and \
+                        content.replace("**", "")[:4] in txt.replace("**", ""):
+                    t.getparent().set("charPrIDRef", body_char)
         return el
 
     def _first_cell_para(self, el):
@@ -667,6 +731,9 @@ class Composer:
         paras = []
         counters: dict[int, int] = {}
         for b in blocks:
+            if b.kind in ("title", "meta", "label", "table"):
+                b = Block(b.kind, strip_emph(b.text), b.level, [[strip_emph(c) for c in r] for r in b.rows],
+                          b.header, b.name)
             if b.kind == "title":
                 el = self.make_title(b.text)
             elif b.kind == "meta":
@@ -847,6 +914,9 @@ def template_blocks(doc: az.DocProfile, keep_headings: bool = True, title: str |
                 text = p.content
             else:
                 text = PLACEHOLDER.get(lvl, PLACEHOLDER[4])
+                lv = doc.levels[lvl - 1] if lvl - 1 < len(doc.levels) else {}
+                if lv.get("emphasis", 0) >= 0.4 and lv.get("emph_lead", 0) >= 0.5:
+                    text = "**[핵심어]** " + text
             blocks.append(Block("item", text, level=lvl))
         elif role == "note":
             blocks.append(Block("note", "[참고 사항]"))
