@@ -123,6 +123,11 @@ def blocks_html(blocks: list[Block], prof: EmployeeProfile) -> str:
                     cells.append(f"<td{rs}{align}>{escape(c) or '&nbsp;'}</td>")
                 out.append(f"<tr{bg}>" + "".join(cells) + "</tr>")
             out.append("</table>")
+        elif b.kind == "figure":
+            out.append('<table width="100%" cellpadding="18" style="border:1px dashed #999"><tr>'
+                       f'<td align="center" style="color:#666">{t if t.startswith("[") else "[그림] " + t}</td></tr></table>')
+        elif b.kind == "caption":
+            out.append(f'<p align="center" style="color:#444">{t}</p>')
         elif b.kind == "label":
             out.append(f"<p><b>{escape(b.name)}</b>&nbsp;&nbsp;{t}</p>")
         elif b.kind in ("org", "sign"):

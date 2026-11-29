@@ -486,3 +486,50 @@ def test_draft_retry_when_facts_missing(tmp_path):
     blocks = make_blocks(prof, "draft", topic="계획", request="계약 450건 달성", client=client)
     assert len(sent) == 2 and "[반드시 반영]" in sent[1] and "450건" in sent[1]
     assert any("450건" in b.text for b in blocks)
+
+
+# ---------------------------------------------------------------- 쪽 나눔 습관 · 그림 자리
+def _section_xml(tmp_path) -> str:
+    with zipfile.ZipFile(tmp_path / "out.hwpx") as z:
+        return z.read("Contents/section0.xml").decode()
+
+
+def test_page_break_habit(stress, tmp_path):
+    from docmaster.drafter import blocks_from_json
+    han = stress["한회의"]
+    assert han.representative.page_breaks["L1"] == 1.0 and han.summary["l1_newpage"] == 1.0
+    tb = make_blocks(han, "template")
+    assert sum(b.page_break for b in tb) == 2
+    texts(render(han, tb), tmp_path)
+    assert _section_xml(tmp_path).count('pageBreak="1"') == 2
+    draft = blocks_from_json({"title": "회의", "meta": "", "blocks": [
+        {"kind": "item", "level": 1, "text": f"장 {i}", "rows": []} for i in range(3)]})
+    texts(render(han, draft), tmp_path)
+    assert _section_xml(tmp_path).count('pageBreak="1"') == 2          # 첫 대제목 빼고 새 쪽
+    kim = profiles()["김보고"]                                           # 습관 없는 직원은 쪽 나눔 없음
+    texts(render(kim, draft), tmp_path)
+    assert 'pageBreak="1"' not in _section_xml(tmp_path)
+
+
+def test_figure_placeholders(stress, tmp_path):
+    import re
+    from docmaster.drafter import blocks_from_json
+    choi = stress["최정리"]
+    d = next(d for d in choi.docs if d.stats["figures"])
+    fig = next(p for p in d.paragraphs if p.role == "figure")
+    assert fig.figure["kind"] == "pic" and abs(fig.figure["w"] / 283.46 - 120) < 1
+    assert any(p.role == "caption" for p in d.paragraphs)
+    tb = make_blocks(choi, "template", base=d)
+    assert any(b.kind == "figure" and "120×68mm" in b.text for b in tb) and any(b.kind == "caption" for b in tb)
+    lines = texts(render(choi, tb, d), tmp_path)
+    sec = _section_xml(tmp_path)
+    assert "<hp:pic" not in sec and "BinData" not in "".join(zipfile.ZipFile(tmp_path / "out.hwpx").namelist())
+    assert "<그림 1> [그림 제목]" in lines
+    i = sec.find("[그림·도표 자리")
+    box = sec[sec.rfind("<hp:tbl ", 0, i):sec.find("</hp:tbl>", i)]
+    w, h = map(int, re.search(r'<hp:cellSz width="(\d+)" height="(\d+)"', box).groups())
+    assert abs(w / 283.46 - 120) < 1 and abs(h / 283.46 - 68) < 1
+    # AI 초안의 그림: 설명 줄 습관이 있으면 '<그림 n> 제목' 이 붙는다
+    lines = texts(render(choi, blocks_from_json({"title": "그림", "meta": "", "blocks": [
+        {"kind": "figure", "level": 1, "text": "추진체계도: 진흥원 → 농가", "rows": []}]}), d), tmp_path)
+    assert "<그림 1> 추진체계도" in lines and "[그림] 추진체계도: 진흥원 → 농가" in _section_xml(tmp_path)

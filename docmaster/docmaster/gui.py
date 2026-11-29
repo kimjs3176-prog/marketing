@@ -603,6 +603,10 @@ class MainWindow(QMainWindow):
             self._kv(dl, "제목", f'{ts["font"]} {ts["size"]:g}pt{" 굵게" if ts["bold"] else ""} · '
                                f'{ALIGN_KO.get(ts["align"], "")} 정렬{" · 상자(표) 안" if ts["in_table"] else ""}')
         self._kv(dl, "본문 정렬", ALIGN_KO.get(body["align"], body["align"]))
+        newpage = s.get("l1_newpage", 0)
+        self._kv(dl, "쪽 나눔", "대제목마다 새 쪽에서 시작" if newpage >= 0.5 else
+                 ("일부 대제목만 새 쪽" if newpage > 0 else "쪽 나눔 없이 이어 씀"))
+        self._kv(dl, "그림", f'문서당 {s.get("figures", {}).get("per_doc", 0):g}개')
         fill = s["tables"]["head_fill"]
         tbl = f'문서당 {s["tables"]["per_doc"]:g}개'
         if fill:
