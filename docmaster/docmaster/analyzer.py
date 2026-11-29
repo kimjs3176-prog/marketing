@@ -573,7 +573,7 @@ class EmployeeProfile:
                 "bold": _mode(lv["bold"] for lv in lvs), "color": _mode(lv["color"] for lv in lvs),
                 "indent_pt": _mode(lv["indent_pt"] for lv in lvs),
                 "avg_len": round(statistics.mean(lv["avg_len"] for lv in lvs)),
-                "examples": [e for lv in lvs for e in lv["examples"]][:4],
+                "examples": _interleave([lv["examples"] for lv in lvs])[:6],
             })
         levels = [lv for lv in levels if lv["docs"] * 2 >= n or n == 1]
         levels.sort(key=lambda lv: lv["rank"])
@@ -608,6 +608,8 @@ class EmployeeProfile:
             "figures": {"per_doc": round(sum(d.stats.get("figures", 0) for d in docs) / n, 1)},
             "l1_newpage": round(statistics.mean(d.page_breaks.get("L1", 0) for d in docs), 2),
             "titles": [d.title for d in docs],
+            "phrases": frequent_phrases(docs),
+            "ending_words": ending_words(docs),
         }
         return cls(name, docs, rep, summary)
 
@@ -618,3 +620,83 @@ def line_label(value: int, line_type: str = "PERCENT") -> str:
         return f"{value}%"
     name = {"FIXED": "고정", "AT_LEAST": "최소", "BETWEEN_LINES": "여백"}.get(line_type, line_type)
     return f"{name} {value / 100:g}pt"
+
+
+
+def _interleave(lists: list[list[str]]) -> list[str]:
+    """여러 문서의 예시를 번갈아 (한 문서에 치우치지 않게)."""
+    out, i = [], 0
+    while any(i < len(x) for x in lists):
+        for x in lists:
+            if i < len(x) and x[i] not in out:
+                out.append(x[i])
+        i += 1
+    return out
+
+
+_WORD = re.compile(r"[가-힣A-Za-z][가-힣A-Za-z0-9·]*")
+_PARTICLES = re.compile(r"(으로|에서|에게|까지|부터|이며|이고|하여|하고|하는|하며|하기|으로서|의|을|를|이|가|은|는|에|와|과|도|로|및)$")
+
+
+_STOP = {"주요", "관련", "대한", "위한", "통한", "따라", "대비", "경우", "이상", "이하", "내용", "사항", "구분"}
+
+
+def _content_texts(d: DocProfile) -> list[str]:
+    return [p.content for p in d.paragraphs if p.kind == "p" and (p.role.startswith("L") or p.role in ("body", "note"))]
+
+
+def frequent_phrases(docs: list[DocProfile], top: int = 12) -> list[str]:
+    """여러 문서에 되풀이되는 두세 낱말 표현 (예: '추진 예정', '기술이전 활성화'). 숫자뿐인 말은 뺀다."""
+    doc_freq, total = Counter(), Counter()
+    for d in docs:
+        seen = set()
+        for text in _content_texts(d):
+            words = _WORD.findall(text.replace("**", ""))
+            for n in (2, 3):
+                for i in range(len(words) - n + 1):
+                    gram = words[i:i + n]
+                    if any(len(w) < 2 for w in gram) or _PARTICLES.search(gram[-1]) and n == 2 and len(gram[-1]) <= 2:
+                        continue
+                    key = " ".join(gram)
+                    total[key] += 1
+                    seen.add(key)
+        doc_freq.update(seen)
+    need = 2 if len(docs) >= 2 else 1
+    cands = [k for k, c in total.items() if doc_freq[k] >= need and (len(docs) >= 2 or c >= 2)]
+    cands.sort(key=lambda k: (-doc_freq[k], -total[k], -len(k)))
+    out: list[str] = []
+    for k in cands:
+        if not any(k in o or o in k for o in out):      # 겹치는 표현은 하나만
+            out.append(k)
+        if len(out) >= top:
+            return out
+    # 되풀이되는 표현이 적으면, 여러 문서에 나오는 핵심 낱말(조사 뗀 꼴)로 채운다
+    word_doc, word_total = Counter(), Counter()
+    for d in docs:
+        seen = set()
+        for text in _content_texts(d):
+            for w in _WORD.findall(text.replace("**", "")):
+                stem = _PARTICLES.sub("", w) if len(w) > 2 else w
+                if len(stem) >= 2 and stem not in _STOP and not stem[0].isdigit():
+                    word_total[stem] += 1
+                    seen.add(stem)
+        word_doc.update(seen)
+    words = [w for w in word_total if word_doc[w] >= need and (len(docs) >= 2 or word_total[w] >= 2)]
+    words.sort(key=lambda w: (-word_doc[w], -word_total[w], -len(w)))
+    for w in words:
+        if not any(w in o for o in out):
+            out.append(w)
+        if len(out) >= top:
+            break
+    return out
+
+
+def ending_words(docs: list[DocProfile], top: int = 8) -> list[str]:
+    """문단 끝 낱말 중 자주 쓰는 것 (예: '필요함', '예정임', '추진합니다')."""
+    c = Counter()
+    for d in docs:
+        for text in _content_texts(d):
+            words = _WORD.findall(text.replace("**", ""))
+            if words and len(text) >= 8:
+                c[words[-1]] += 1
+    return [w for w, n in c.most_common(top * 2) if n >= 2][:top]

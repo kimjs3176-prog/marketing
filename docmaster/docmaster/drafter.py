@@ -51,11 +51,13 @@ def style_brief(profile: EmployeeProfile, include_examples: bool = True) -> str:
     lines = [f"[작성자] {profile.name} (분석 문서 {s['doc_count']}건)"]
     lines.append("[문단 수준] 머리기호는 프로그램이 붙이므로 text 에는 기호·번호를 쓰지 마세요.")
     if rep.levels:
+        all_examples = {lv["key"]: lv["examples"] for lv in s["levels"]}     # 모든 문서에서 번갈아 뽑은 예시
         for i, lv in enumerate(rep.levels, 1):
             role = "대제목(장 제목)" if i == 1 else ("핵심 항목" if i == 2 else "세부 내용")
             line = f"- level {i}: '{lv['label']}' {role}, 한 줄 평균 {lv['avg_len']}자"
-            if include_examples and lv["examples"]:
-                line += " / 예: " + " | ".join(lv["examples"][:2])
+            examples = all_examples.get(lv["key"]) or lv["examples"]
+            if include_examples and examples:
+                line += " / 예: " + " | ".join(examples[:3])
             if lv.get("emphasis", 0) >= 0.25:
                 where = "문단 맨 앞 핵심어(괄호 표제 등)" if lv.get("emph_lead", 0) >= 0.5 else "문장 속 핵심어"
                 line += f" / 강조: 이 수준 문단의 {round(lv['emphasis'] * 100)}%가 {where}를 굵게 씀"
@@ -75,6 +77,10 @@ def style_brief(profile: EmployeeProfile, include_examples: bool = True) -> str:
     lines.append(f"[문장 길이] 한 문단 평균 {w['avg_len']}자 — 이 길이를 넘기지 않게 간결하게.")
     if s["headings"]:
         lines.append("[자주 쓰는 대제목] " + ", ".join(h for h, _ in s["headings"]))
+    if include_examples and s.get("phrases"):
+        lines.append("[자주 쓰는 표현] " + ", ".join(s["phrases"]) + " — 주제에 맞으면 이 표현을 살려 쓰세요.")
+    if include_examples and s.get("ending_words"):
+        lines.append("[자주 쓰는 끝맺음 낱말] " + ", ".join(s["ending_words"]))
     lines.append("[대표 문서 흐름] " + " → ".join(h for h in rep.headings) if rep.headings else "")
     t = s["tables"]
     lines.append(f"[표] 문서당 평균 {t['per_doc']}개" + (" — 수치·비교·일정은 표로 정리하는 편" if t["per_doc"] >= 0.5 else

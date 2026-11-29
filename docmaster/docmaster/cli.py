@@ -93,6 +93,8 @@ def main(argv: list[str] | None = None) -> int:
     for issue in verify(data):
         print(f"검증 경고: {issue}", file=sys.stderr)
     Path(args.out).write_bytes(data)
+    from .service import measure_pages
+    print(f"예상 분량: 약 {measure_pages(prof, blocks, data):.1f}쪽")
     print(f"저장: {args.out}  (기준 문서: {Path(prof.representative.path).name})")
     return 0
 

@@ -5,6 +5,7 @@ from .analyzer import DocProfile, EmployeeProfile
 from .composer import Block, Composer, frame_blocks, template_blocks
 from .drafter import DEFAULT_MODEL, draft_with_claude, offline_draft
 from .facts import missing_facts
+from .layout import LENGTH_TARGET, estimate_pages as rough_pages, length_feedback
 
 
 def make_blocks(profile: EmployeeProfile, mode: str, topic: str = "", request: str = "", length: str = "1쪽",
@@ -18,12 +19,24 @@ def make_blocks(profile: EmployeeProfile, mode: str, topic: str = "", request: s
         def ask(req: str) -> list[Block]:
             return draft_with_claude(profile, topic, req, length, dept, api_key=api_key, model=model,
                                      include_examples=include_examples, client=client)
+        target = LENGTH_TARGET.get(length)
+
+        def score(bl: list[Block]) -> tuple:
+            pages = measure_pages(profile, frame_blocks(base, bl))
+            return len(missing_facts(request, bl)), abs(pages - target) if target else 0.0, pages
+
         blocks = ask(request)
-        missing = missing_facts(request, blocks)
-        if missing:      # 요청 자료가 빠졌으면 한 번 더: 빠진 항목을 짚어 다시 쓰게 한다
-            retry = ask(request + "\n\n[반드시 반영] 앞선 초안에 다음 내용이 빠졌습니다. 아래 표기 그대로 모두 넣어 "
-                        "다시 작성하세요: " + ", ".join(missing))
-            if len(missing_facts(request, retry)) < len(missing):
+        n_missing, _, pages = score(blocks)
+        notes = []
+        if n_missing:        # 요청 자료가 빠졌으면: 빠진 항목을 짚는다
+            notes.append("[반드시 반영] 앞선 초안에 다음 내용이 빠졌습니다. 아래 표기 그대로 모두 넣어 다시 작성하세요: "
+                         + ", ".join(missing_facts(request, blocks)))
+        fb = length_feedback(pages, length)
+        if fb:               # 이 직원 서식으로 쪽 수를 재어 요청 분량과 크게 다르면
+            notes.append(fb)
+        if notes:            # 한 번만 다시 쓰게 하고, 더 나은 쪽을 고른다
+            retry = ask(request + "\n\n" + "\n".join(notes))
+            if score(retry)[:2] < score(blocks)[:2]:
                 blocks = retry
         return frame_blocks(base, blocks)
     if mode == "outline":
@@ -71,3 +84,19 @@ def verify(data: bytes) -> list[str]:
     if not report.reopen_ok:
         issues.append(f"다시 열기 실패: {report.reopen_error}")
     return issues or [report.summary if isinstance(report.summary, str) else "검증 경고"]
+
+
+def measure_pages(profile: EmployeeProfile, blocks: list[Block], data: bytes | None = None,
+                  base: DocProfile | None = None) -> float:
+    """만들어질 문서의 쪽 수. python-hwpx 의 한컴식 줄 배치 추정으로 쪽 수를 정하고,
+    마지막 쪽이 얼마나 찼는지는 서식 기반 어림값으로 채운다 (python-hwpx 가 못 재는 문서는 어림값만)."""
+    base = base or pick_base(profile, blocks)
+    rough = rough_pages(base, blocks)
+    try:
+        from hwpx.layout.pages import estimate_pages
+        exact = estimate_pages(data if data is not None else render(profile, blocks, base)).pages
+    except Exception:  # noqa: BLE001
+        exact = None
+    if not exact:
+        return rough
+    return round(min(max(rough, exact - 1 + 0.05), float(exact)), 2)

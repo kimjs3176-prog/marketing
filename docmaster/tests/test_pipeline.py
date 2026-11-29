@@ -533,3 +533,67 @@ def test_figure_placeholders(stress, tmp_path):
     lines = texts(render(choi, blocks_from_json({"title": "그림", "meta": "", "blocks": [
         {"kind": "figure", "level": 1, "text": "추진체계도: 진흥원 → 농가", "rows": []}]}), d), tmp_path)
     assert "<그림 1> 추진체계도" in lines and "[그림] 추진체계도: 진흥원 → 농가" in _section_xml(tmp_path)
+
+
+# ---------------------------------------------------------------- 분량 맞추기 · 여러 문서 문체
+def test_page_estimate_matches_hwpx_layout(stress):
+    from hwpx.layout.pages import estimate_pages as hwpx_pages
+    from docmaster.layout import estimate_pages, length_feedback
+    from docmaster.service import measure_pages
+    import math
+    for d in profiles()["김보고"].docs + stress["최정리"].docs:
+        blocks = make_blocks(EmployeeProfile.build("x", [d]), "template", base=d)
+        assert estimate_pages(d, blocks) > 0
+    kim = profiles()["김보고"]
+    for d in kim.docs:                                       # 원본 1쪽 문서들
+        assert hwpx_pages(d.path).pages == 1
+    long = [Block("item", "기술이전 활성화를 위한 세부 과제를 추진하고 성과를 점검함 " * 3, level=2) for _ in range(40)]
+    pages = measure_pages(kim, long)
+    assert pages > 2 and math.ceil(pages) == hwpx_pages(render(kim, long)).pages
+    assert length_feedback(pages, "1쪽").startswith("[분량 조정]") and "줄여" in length_feedback(pages, "1쪽")
+    assert length_feedback(0.9, "1쪽") is None and length_feedback(5.0, "3쪽 이상") is None
+    assert "보강" in length_feedback(0.3, "2쪽")
+
+
+def test_draft_retry_for_length(tmp_path):
+    prof = profiles()["김보고"]
+    long_draft = {"title": "계획", "meta": "", "blocks": [
+        {"kind": "item", "level": 2, "text": "세부 과제를 단계적으로 추진하고 분기마다 성과를 점검함 " * 3, "rows": []}
+        for _ in range(30)]}
+    short_draft = {"title": "계획", "meta": "", "blocks": [
+        {"kind": "item", "level": 1, "text": "목표", "rows": []},
+        {"kind": "item", "level": 2, "text": "세부 과제를 단계적으로 추진함", "rows": []}]}
+    sent = []
+
+    def handler(request):
+        sent.append(json.loads(request.content)["messages"][0]["content"])
+        text = json.dumps(long_draft if len(sent) == 1 else short_draft, ensure_ascii=False)
+        ev = [("message_start", {"type": "message_start", "message": {"id": "m", "type": "message", "role": "assistant",
+               "model": "claude-opus-5-5", "content": [], "stop_reason": None, "stop_sequence": None,
+               "usage": {"input_tokens": 1, "output_tokens": 1}}}),
+              ("content_block_start", {"type": "content_block_start", "index": 0, "content_block": {"type": "text", "text": ""}}),
+              ("content_block_delta", {"type": "content_block_delta", "index": 0, "delta": {"type": "text_delta", "text": text}}),
+              ("content_block_stop", {"type": "content_block_stop", "index": 0}),
+              ("message_delta", {"type": "message_delta", "delta": {"stop_reason": "end_turn", "stop_sequence": None},
+                                 "usage": {"output_tokens": 5}}),
+              ("message_stop", {"type": "message_stop"})]
+        return httpx.Response(200, headers={"content-type": "text/event-stream"},
+                              content="".join(f"event: {e}\ndata: {json.dumps(d, ensure_ascii=False)}\n\n" for e, d in ev).encode())
+
+    client = anthropic.Anthropic(api_key="k", base_url="https://api.anthropic.com",
+                                 http_client=httpx.Client(transport=httpx.MockTransport(handler)))
+    blocks = make_blocks(prof, "draft", topic="계획", length="반 쪽", client=client)
+    assert len(sent) == 2 and "[분량 조정]" in sent[1] and "반 쪽" in sent[1]
+    assert len(blocks) < 10                                   # 줄인 초안을 골랐다
+
+
+def test_style_brief_uses_all_documents():
+    from docmaster.drafter import style_brief
+    prof = profiles()["김보고"]
+    lv2 = next(lv for lv in prof.summary["levels"] if lv["key"] == "○")
+    sources = {d.path for d in prof.docs for ex in lv2["examples"][:3] for l in d.levels if ex in l["examples"]}
+    assert len(sources) >= 2                                   # 예시가 여러 문서에서 온다
+    assert "수요기업" in prof.summary["phrases"]                 # 여러 문서에 되풀이되는 낱말
+    brief = style_brief(prof)
+    assert "[자주 쓰는 표현]" in brief and "수요기업" in brief
+    assert "[자주 쓰는 표현]" not in style_brief(prof, include_examples=False)   # 예시 보내기 끄면 문서 글은 안 감
