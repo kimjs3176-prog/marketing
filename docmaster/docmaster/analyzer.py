@@ -1,0 +1,462 @@
+"""HWPX 문서의 서식·구조·문체를 분석하고, 직원 단위 대표 서식을 뽑는다."""
+from __future__ import annotations
+
+import re
+import statistics
+from collections import Counter
+from dataclasses import dataclass, field
+from pathlib import Path
+
+from .hwpxio import (HC, HH, HP, HWPUNIT_PER_MM, HwpxPackage, cell_paragraphs, cell_text, iter_cells,
+                     local, para_text, parse_xml, run_texts, t_text, tables_in)
+
+# ---------------------------------------------------------------- 머리 기호
+_KOR = "가나다라마바사아자차카타파하"
+PATTERN_MARKERS = [
+    ("Ⅰ.", r"[ⅠⅡⅢⅣⅤⅥⅦⅧⅨⅩ]\s*\.?(?=\s)"),
+    ("I.", r"(?:I|II|III|IV|V|VI|VII|VIII|IX|X)\.(?=\s)"),
+    ("(1)", r"\(\d{1,2}\)"),
+    ("1)", r"\d{1,2}\)"),
+    ("1.", r"\d{1,2}\.(?=\s)"),
+    ("(가)", rf"\([{_KOR}]\)"),
+    ("가)", rf"[{_KOR}]\)"),
+    ("가.", rf"[{_KOR}]\.(?=\s)"),
+    ("①", r"[①-⑳]"),
+    ("❶", r"[❶-❿➊-➓]"),
+]
+SYMBOL_MARKERS = "□■◇◆○●◎◦∘•·▶▷►▸‣➢✓✔-–—※*"
+NOTE_KEYS = {"※", "*"}
+_SYMBOL_NORMAL = {"–": "-", "—": "-", "∘": "◦"}
+
+_MARKER_RE = [(k, re.compile(r"^(\s*)(" + p + r")(\s*)")) for k, p in PATTERN_MARKERS]
+_SYMBOL_RE = re.compile(r"^(\s*)([" + re.escape(SYMBOL_MARKERS) + r"])(\s*)(?=\S)")
+
+
+def detect_marker(text: str):
+    """(키, 표시용 기호, 접두부 길이) 또는 None."""
+    for key, rx in _MARKER_RE:
+        m = rx.match(text)
+        if m:
+            return key, key, m.end()
+    m = _SYMBOL_RE.match(text)
+    if m:
+        sym = _SYMBOL_NORMAL.get(m.group(2), m.group(2))
+        return sym, sym, m.end()
+    return None
+
+
+# ---------------------------------------------------------------- header.xml
+@dataclass
+class HeaderInfo:
+    fonts: dict[str, str] = field(default_factory=dict)          # 한글 글꼴 id -> 이름
+    chars: dict[str, dict] = field(default_factory=dict)
+    paras: dict[str, dict] = field(default_factory=dict)
+    fills: dict[str, str | None] = field(default_factory=dict)
+    bullets: dict[str, str] = field(default_factory=dict)
+    styles: dict[str, str] = field(default_factory=dict)
+
+    @classmethod
+    def parse(cls, data: bytes) -> "HeaderInfo":
+        root = parse_xml(data)
+        h = cls()
+        for ff in root.iter(f"{{{HH}}}fontface"):
+            if ff.get("lang") == "HANGUL":
+                for f in ff.iter(f"{{{HH}}}font"):
+                    h.fonts[f.get("id")] = f.get("face", "")
+        for c in root.iter(f"{{{HH}}}charPr"):
+            fr = c.find(f"{{{HH}}}fontRef")
+            h.chars[c.get("id")] = {
+                "size": int(c.get("height", "1000")) / 100,
+                "bold": c.find(f"{{{HH}}}bold") is not None,
+                "italic": c.find(f"{{{HH}}}italic") is not None,
+                "color": c.get("textColor", "#000000"),
+                "font": h.fonts.get(fr.get("hangul") if fr is not None else "0", ""),
+            }
+        for p in root.iter(f"{{{HH}}}paraPr"):
+            al = p.find(f"{{{HH}}}align")
+            hd = p.find(f"{{{HH}}}heading")
+            mg = next(p.iter(f"{{{HH}}}margin"), None)
+            ls = next(p.iter(f"{{{HH}}}lineSpacing"), None)
+
+            def mval(name, mg=mg):
+                if mg is None:
+                    return 0
+                e = mg.find(f"{{{HC}}}{name}")
+                return int(e.get("value", "0")) if e is not None else 0
+
+            h.paras[p.get("id")] = {
+                "align": al.get("horizontal", "JUSTIFY") if al is not None else "JUSTIFY",
+                "left": mval("left"), "intent": mval("intent"), "right": mval("right"),
+                "prev": mval("prev"), "next": mval("next"),
+                "line_type": ls.get("type", "PERCENT") if ls is not None else "PERCENT",
+                "line": int(ls.get("value", "160")) if ls is not None else 160,
+                "heading": hd.get("type", "NONE") if hd is not None else "NONE",
+                "heading_id": hd.get("idRef", "0") if hd is not None else "0",
+                "heading_level": int(hd.get("level", "0")) if hd is not None else 0,
+            }
+        for b in root.iter(f"{{{HH}}}borderFill"):
+            wb = next(b.iter(f"{{{HC}}}winBrush"), None)
+            color = wb.get("faceColor") if wb is not None else None
+            h.fills[b.get("id")] = None if color in (None, "none", "#FFFFFF", "#ffffff") else color
+        for b in root.iter(f"{{{HH}}}bullet"):
+            h.bullets[b.get("id")] = b.get("char", "•")
+        for s in root.iter(f"{{{HH}}}style"):
+            h.styles[s.get("id")] = s.get("name", "")
+        return h
+
+
+# ---------------------------------------------------------------- 문단 분석
+ALIGN_KO = {"JUSTIFY": "양쪽", "LEFT": "왼쪽", "RIGHT": "오른쪽", "CENTER": "가운데",
+            "DISTRIBUTE": "배분", "DISTRIBUTE_SPACE": "나눔"}
+
+
+def _dominant_char(p, header: HeaderInfo) -> dict:
+    best, best_len = None, -1
+    for run in p:
+        if local(run) != "run":
+            continue
+        n = sum(len(t_text(c)) for c in run if local(c) == "t")
+        if n > best_len:
+            best, best_len = run.get("charPrIDRef"), n
+    return header.chars.get(best or "0", {"size": 10, "bold": False, "color": "#000000", "font": "", "italic": False})
+
+
+@dataclass
+class Para:
+    index: int
+    kind: str              # "p" | "table" | "empty"
+    text: str
+    char: dict
+    para: dict
+    marker: tuple | None = None   # (key, label, prefix_len)
+    indent_pt: float = 0.0
+    role: str = "body"     # title | meta | L1.. | note | body | table | empty
+    table: dict | None = None
+
+    @property
+    def content(self) -> str:
+        return self.text[self.marker[2]:].strip() if self.marker else self.text.strip()
+
+
+def _table_info(tbl, header: HeaderInfo) -> dict:
+    rows = [r for r in tbl if local(r) == "tr"]
+    cells = list(iter_cells(tbl))
+    first_row = [c for c in rows[0] if local(c) == "tc"] if rows else []
+    head_fill = next((header.fills.get(c.get("borderFillIDRef")) for c in first_row
+                      if header.fills.get(c.get("borderFillIDRef"))), None)
+    head_char = None
+    if first_row:
+        ps = cell_paragraphs(first_row[0])
+        if ps:
+            head_char = _dominant_char(ps[0], header)
+    return {
+        "rows": int(tbl.get("rowCnt", len(rows) or 1)),
+        "cols": int(tbl.get("colCnt", len(first_row) or 1)),
+        "cells": len(cells),
+        "head_fill": head_fill,
+        "head_bold": bool(head_char and head_char["bold"]),
+        "cell_size": head_char["size"] if head_char else None,
+        "first_text": cell_text(cells[0]) if cells else "",
+        "texts": [[cell_text(c) for c in r if local(c) == "tc"] for r in rows],
+    }
+
+
+def analyze_paragraph(i: int, p, header: HeaderInfo) -> Para:
+    tbls = tables_in(p)
+    text = para_text(p)
+    pp = header.paras.get(p.get("paraPrIDRef", "0"), {"left": 0, "intent": 0, "line": 160, "align": "JUSTIFY",
+                                                       "heading": "NONE", "heading_level": 0, "heading_id": "0"})
+    if tbls:
+        info = _table_info(tbls[0], header)
+        ch = _dominant_char(cell_paragraphs(next(iter_cells(tbls[0])))[0], header) \
+            if info["cells"] and cell_paragraphs(next(iter_cells(tbls[0]))) else _dominant_char(p, header)
+        return Para(i, "table", text, ch, pp, role="table", table=info)
+    if not text.strip():
+        return Para(i, "empty", text, _dominant_char(p, header), pp, role="empty")
+    ch = _dominant_char(p, header)
+    marker = detect_marker(text)
+    if marker is None and pp.get("heading") in ("NUMBER", "OUTLINE", "BULLET"):
+        lvl = pp.get("heading_level", 0)
+        if pp["heading"] == "BULLET":
+            label = header.bullets.get(pp.get("heading_id"), "•")
+        else:
+            label = f"자동번호{lvl + 1}"
+        marker = (f"auto-{pp['heading']}-{lvl}", label, 0)
+    lead = len(text) - len(text.lstrip(" 　"))
+    spaces = text[:lead].count(" ") * 0.5 + text[:lead].count("　")
+    indent = (pp["left"] + max(pp["intent"], 0)) / 100 + spaces * ch["size"]
+    return Para(i, "p", text, ch, pp, marker=marker, indent_pt=round(indent, 1))
+
+
+# ---------------------------------------------------------------- 문체
+def classify_ending(text: str) -> str | None:
+    s = re.sub(r"[\s\.\)\]」』\"']+$", "", text)
+    if len(s) < 4:
+        return None
+    if s.endswith("니다"):
+        return "~니다(서술)"
+    if re.search(r"[가-힣]다$", s):
+        return "~다(서술)"
+    last = s[-1]
+    if last in "함임음됨짐봄옴줌":
+        return f"~{last}(개조식)"
+    if re.search(r"(예정|필요|요망|계획|추진|검토|완료|실시|확대|강화|개선|제고|마련|기대)$", s):
+        return "명사형(개조식)"
+    if re.search(r"[가-힣]$", s):
+        return "명사형(개조식)"
+    return None
+
+
+# ---------------------------------------------------------------- 문서 프로필
+def _mode(values, default=None):
+    values = [v for v in values if v not in (None, "")]
+    return Counter(values).most_common(1)[0][0] if values else default
+
+
+def _paper(w: float, h: float) -> str:
+    w, h = sorted((w, h))
+    for name, (pw, ph) in {"A4": (210, 297), "B5": (182, 257), "A3": (297, 420), "Letter": (216, 279)}.items():
+        if abs(w - pw) < 3 and abs(h - ph) < 3:
+            return name
+    return f"{w:.0f}×{h:.0f}mm"
+
+
+@dataclass
+class DocProfile:
+    path: str
+    title: str
+    creator: str
+    page: dict
+    body: dict
+    title_style: dict | None
+    levels: list[dict]
+    notes: list[dict]
+    tables: dict
+    writing: dict
+    headings: list[str]
+    paragraphs: list[Para]
+    stats: dict
+
+    @property
+    def level_keys(self) -> list[str]:
+        return [lv["key"] for lv in self.levels]
+
+    def summary(self) -> dict:
+        d = {k: getattr(self, k) for k in ("path", "title", "creator", "page", "body", "title_style", "levels",
+                                            "notes", "tables", "writing", "headings", "stats")}
+        return d
+
+
+def _style_entry(paras: list[Para], key: str, label: str) -> dict:
+    return {
+        "key": key,
+        "label": label,
+        "count": len(paras),
+        "font": _mode(p.char["font"] for p in paras),
+        "size": _mode(p.char["size"] for p in paras),
+        "bold": _mode(p.char["bold"] for p in paras),
+        "color": _mode(p.char["color"] for p in paras),
+        "indent_pt": round(statistics.median(p.indent_pt for p in paras), 1),
+        "line": _mode(p.para["line"] for p in paras),
+        "avg_len": round(statistics.mean(len(p.content) for p in paras)),
+        "examples": [p.content for p in paras[:3] if p.content],
+    }
+
+
+def analyze_document(source: str | Path, pkg: HwpxPackage | None = None) -> DocProfile:
+    pkg = pkg or HwpxPackage.open(source)
+    header = HeaderInfo.parse(pkg.files["Contents/header.xml"])
+    sec_path = pkg.section_paths()[0]
+    sec = parse_xml(pkg.files[sec_path])
+    meta = pkg.metadata()
+
+    top = [p for p in sec if local(p) == "p"]
+    paras = [analyze_paragraph(i, p, header) for i, p in enumerate(top)]
+
+    # 쪽 설정
+    page_pr = next(sec.iter(f"{{{HP}}}pagePr"), None)
+    page = {}
+    if page_pr is not None:
+        w = int(page_pr.get("width", "59528")) / HWPUNIT_PER_MM
+        h = int(page_pr.get("height", "84186")) / HWPUNIT_PER_MM
+        m = page_pr.find(f"{{{HP}}}margin")
+        margins = {k: round(int(m.get(k, "0")) / HWPUNIT_PER_MM, 1) for k in
+                   ("top", "bottom", "left", "right", "header", "footer")} if m is not None else {}
+        page = {"paper": _paper(w, h), "landscape": page_pr.get("landscape") == "NARROWLY",
+                "width_mm": round(w, 1), "height_mm": round(h, 1), "margins": margins}
+
+    text_paras = [p for p in paras if p.kind == "p"]
+    weights = Counter()
+    for p in text_paras:
+        weights[(p.char["font"], p.char["size"])] += len(p.text)
+    body_font, body_size = weights.most_common(1)[0][0] if weights else ("", 10.0)
+
+    # 제목: 앞쪽 3개 내용 블록 중 가장 큰 글자 (한 칸짜리 표 제목 상자 포함)
+    content = [p for p in paras if p.kind != "empty"]
+    title_para = None
+    cands = []
+    for p in content[:3]:
+        if p.kind == "p" and not (p.marker and p.marker[0] not in NOTE_KEYS and p.char["size"] <= body_size):
+            cands.append(p)
+        elif p.kind == "table" and p.table["cells"] <= 2 and p.table["first_text"]:
+            cands.append(p)
+    if cands:
+        best = max(cands, key=lambda p: (p.char["size"], p.char["bold"]))
+        if best.char["size"] >= body_size * 1.15 or best.para.get("align") == "CENTER" or \
+                (best.kind == "table" and best is content[0]):
+            title_para = best
+            best.role = "title"
+
+    # 머리 기호 수준
+    groups: dict[str, list[Para]] = {}
+    labels: dict[str, str] = {}
+    for p in text_paras:
+        if p.marker and p.role != "title":
+            groups.setdefault(p.marker[0], []).append(p)
+            labels[p.marker[0]] = p.marker[1]
+    level_keys = [k for k in groups if k not in NOTE_KEYS]
+    level_keys.sort(key=lambda k: (statistics.median(p.indent_pt for p in groups[k]), groups[k][0].index))
+    for rank, k in enumerate(level_keys):
+        for p in groups[k]:
+            p.role = f"L{rank + 1}"
+    for k in NOTE_KEYS & groups.keys():
+        for p in groups[k]:
+            p.role = "note"
+
+    # 작성 정보(날짜·부서) 줄: 제목 바로 뒤, 첫 머리기호 전의 짧은 일반 문단
+    if title_para is not None:
+        for p in content[content.index(title_para) + 1:content.index(title_para) + 4]:
+            if p.kind == "p" and p.role == "body" and len(p.text.strip()) <= 40:
+                p.role = "meta"
+            else:
+                break
+
+    levels = [_style_entry(groups[k], k, labels[k]) for k in level_keys]
+    notes = [_style_entry(groups[k], k, labels[k]) for k in NOTE_KEYS & groups.keys()]
+    body_paras = [p for p in text_paras if p.role == "body"]
+    body_para = body_paras or [p for p in text_paras if p.role.startswith("L")] or text_paras
+
+    title_style = None
+    if title_para is not None:
+        title_style = {"font": title_para.char["font"], "size": title_para.char["size"],
+                       "bold": title_para.char["bold"], "color": title_para.char["color"],
+                       "align": title_para.para.get("align"), "in_table": title_para.kind == "table"}
+    title_text = (title_para.table["first_text"] if title_para is not None and title_para.kind == "table"
+                  else title_para.text.strip() if title_para is not None else "")
+
+    tables = [p for p in paras if p.kind == "table" and p.role == "table"]
+    writing_paras = [p for p in text_paras if p.role in ("body", "note") or p.role.startswith("L")]
+    endings = Counter(e for e in (classify_ending(p.content) for p in writing_paras) if e)
+    total_end = sum(endings.values()) or 1
+    gae = sum(v for k, v in endings.items() if "개조식" in k)
+
+    return DocProfile(
+        path=str(source),
+        title=title_text or meta.get("title", "") or Path(str(source)).stem,
+        creator=meta.get("creator", ""),
+        page=page,
+        body={"font": body_font, "size": body_size,
+              "line": _mode(p.para["line"] for p in body_para) or 160,
+              "align": _mode(p.para["align"] for p in body_para) or "JUSTIFY"},
+        title_style=title_style,
+        levels=levels,
+        notes=notes,
+        tables={"count": len(tables),
+                "avg_cols": round(statistics.mean(t.table["cols"] for t in tables), 1) if tables else 0,
+                "head_fill": _mode(t.table["head_fill"] for t in tables),
+                "head_bold": _mode(t.table["head_bold"] for t in tables)},
+        writing={"gaejosik_ratio": round(gae / total_end, 2), "endings": dict(endings.most_common(5)),
+                 "avg_len": round(statistics.mean(len(p.content) for p in writing_paras)) if writing_paras else 0},
+        headings=[p.content for p in text_paras if p.role == "L1"],
+        paragraphs=paras,
+        stats={"paragraphs": len(text_paras), "chars": sum(len(p.text) for p in text_paras),
+               "tables": len(tables)},
+    )
+
+
+# ---------------------------------------------------------------- 직원 대표 서식
+def _distance(a: DocProfile, b: DocProfile) -> float:
+    d = abs(a.body["size"] - b.body["size"]) + abs(a.body["line"] - b.body["line"]) / 20
+    d += 0 if a.body["font"] == b.body["font"] else 1
+    ma, mb = a.page.get("margins", {}), b.page.get("margins", {})
+    d += sum(abs(ma.get(k, 0) - mb.get(k, 0)) for k in ("top", "bottom", "left", "right")) / 10
+    ka, kb = set(a.level_keys), set(b.level_keys)
+    d += 2 * (1 - len(ka & kb) / len(ka | kb)) if ka | kb else 0
+    ta = a.title_style["size"] if a.title_style else a.body["size"]
+    tb = b.title_style["size"] if b.title_style else b.body["size"]
+    d += abs(ta - tb) / 4 + abs(a.writing["gaejosik_ratio"] - b.writing["gaejosik_ratio"])
+    return d
+
+
+@dataclass
+class EmployeeProfile:
+    name: str
+    docs: list[DocProfile]
+    representative: DocProfile
+    summary: dict
+
+    @classmethod
+    def build(cls, name: str, docs: list[DocProfile]) -> "EmployeeProfile":
+        if not docs:
+            raise ValueError(f"{name}: 분석할 문서가 없습니다.")
+        rep = min(docs, key=lambda d: sum(_distance(d, o) for o in docs))
+        n = len(docs)
+
+        def agree(values):
+            v = _mode(values)
+            return v, sum(1 for x in values if x == v)
+
+        font, font_n = agree([d.body["font"] for d in docs])
+        size, size_n = agree([d.body["size"] for d in docs])
+        line, line_n = agree([d.body["line"] for d in docs])
+        seq, seq_n = agree([tuple(d.level_keys) for d in docs])
+
+        # 수준별 스타일: 모든 문서의 같은 기호를 묶는다
+        by_key: dict[str, list[tuple[int, dict]]] = {}
+        for d in docs:
+            for rank, lv in enumerate(d.levels):
+                by_key.setdefault(lv["key"], []).append((rank, lv))
+        levels = []
+        for key, items in by_key.items():
+            lvs = [lv for _, lv in items]
+            levels.append({
+                "key": key, "label": lvs[0]["label"], "docs": len(items),
+                "rank": statistics.mean(r for r, _ in items),
+                "font": _mode(lv["font"] for lv in lvs), "size": _mode(lv["size"] for lv in lvs),
+                "bold": _mode(lv["bold"] for lv in lvs), "color": _mode(lv["color"] for lv in lvs),
+                "indent_pt": _mode(lv["indent_pt"] for lv in lvs),
+                "avg_len": round(statistics.mean(lv["avg_len"] for lv in lvs)),
+                "examples": [e for lv in lvs for e in lv["examples"]][:4],
+            })
+        levels = [lv for lv in levels if lv["docs"] * 2 >= n or n == 1]
+        levels.sort(key=lambda lv: lv["rank"])
+
+        notes = [lv for d in docs for lv in d.notes]
+        endings = Counter()
+        for d in docs:
+            endings.update(d.writing["endings"])
+        headings = Counter(h.strip() for d in docs for h in d.headings if len(h.strip()) <= 30)
+        consistency = round(100 * (font_n + size_n + line_n + seq_n) / (4 * n))
+
+        summary = {
+            "name": name,
+            "doc_count": n,
+            "representative": Path(rep.path).name,
+            "consistency": consistency,
+            "page": rep.page,
+            "body": {"font": font, "size": size, "line": line, "align": rep.body["align"],
+                     "agree": {"font": font_n, "size": size_n, "line": line_n}},
+            "title_style": rep.title_style,
+            "levels": levels,
+            "level_agree": seq_n,
+            "notes": notes[:1],
+            "tables": {"per_doc": round(sum(d.tables["count"] for d in docs) / n, 1),
+                       "head_fill": _mode(d.tables["head_fill"] for d in docs),
+                       "head_bold": _mode(d.tables["head_bold"] for d in docs)},
+            "writing": {"gaejosik_ratio": round(statistics.mean(d.writing["gaejosik_ratio"] for d in docs), 2),
+                        "endings": dict(endings.most_common(5)),
+                        "avg_len": round(statistics.mean(d.writing["avg_len"] for d in docs))},
+            "headings": headings.most_common(12),
+            "titles": [d.title for d in docs],
+        }
+        return cls(name, docs, rep, summary)

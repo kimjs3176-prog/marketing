@@ -7,3 +7,8 @@
 - 페이지 목록과 수정 방법은 [`docs/README.md`](docs/README.md)를 참고하세요.
 
 현재 작업 중인 페이지는 특허 홍보 페이지(`docs/patents.html`)입니다.
+
+## 문서의달인 (사내 문서 서식 도구)
+
+`docmaster/` — 문서 잘 쓰는 직원의 HWPX 서식을 분석해 직원별 대표 템플릿과 AI 초안을 만드는 Windows 프로그램입니다.
+사용법은 [`docmaster/README.md`](docmaster/README.md)를 참고하세요. (GitHub Pages 배포와는 무관합니다)
