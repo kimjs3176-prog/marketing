@@ -4,18 +4,28 @@ from __future__ import annotations
 from .analyzer import DocProfile, EmployeeProfile
 from .composer import Block, Composer, frame_blocks, template_blocks
 from .drafter import DEFAULT_MODEL, draft_with_claude, offline_draft
+from .facts import missing_facts
 
 
 def make_blocks(profile: EmployeeProfile, mode: str, topic: str = "", request: str = "", length: str = "1쪽",
                 dept: str = "", keep_headings: bool = True, api_key: str | None = None,
                 model: str = DEFAULT_MODEL, include_examples: bool = True,
-                base: DocProfile | None = None) -> list[Block]:
+                base: DocProfile | None = None, client=None) -> list[Block]:
     base = base or profile.representative
     if mode == "template":
         return template_blocks(base, keep_headings=keep_headings, title=topic.strip() or None)
     if mode == "draft":
-        return frame_blocks(base, draft_with_claude(profile, topic, request, length, dept, api_key=api_key,
-                                                    model=model, include_examples=include_examples))
+        def ask(req: str) -> list[Block]:
+            return draft_with_claude(profile, topic, req, length, dept, api_key=api_key, model=model,
+                                     include_examples=include_examples, client=client)
+        blocks = ask(request)
+        missing = missing_facts(request, blocks)
+        if missing:      # 요청 자료가 빠졌으면 한 번 더: 빠진 항목을 짚어 다시 쓰게 한다
+            retry = ask(request + "\n\n[반드시 반영] 앞선 초안에 다음 내용이 빠졌습니다. 아래 표기 그대로 모두 넣어 "
+                        "다시 작성하세요: " + ", ".join(missing))
+            if len(missing_facts(request, retry)) < len(missing):
+                blocks = retry
+        return frame_blocks(base, blocks)
     if mode == "outline":
         return offline_draft(profile, topic, dept)
     raise ValueError(mode)

@@ -56,6 +56,11 @@ def style_brief(profile: EmployeeProfile, include_examples: bool = True) -> str:
             line = f"- level {i}: '{lv['label']}' {role}, 한 줄 평균 {lv['avg_len']}자"
             if include_examples and lv["examples"]:
                 line += " / 예: " + " | ".join(lv["examples"][:2])
+            if lv.get("emphasis", 0) >= 0.25:
+                where = "문단 맨 앞 핵심어(괄호 표제 등)" if lv.get("emph_lead", 0) >= 0.5 else "문장 속 핵심어"
+                line += f" / 강조: 이 수준 문단의 {round(lv['emphasis'] * 100)}%가 {where}를 굵게 씀"
+                if include_examples and lv.get("emph_examples"):
+                    line += " (예: " + ", ".join(lv["emph_examples"][:2]) + ")"
             lines.append(line)
     else:
         lines.append("- 머리기호 없이 일반 문단(body) 위주로 씁니다.")
@@ -95,6 +100,8 @@ SYSTEM = """당신은 공공기관·기업의 내부 보고서를 쓰는 문서 
   · 합계가 필요하면 마지막 행의 첫 칸을 '합계'로 하고, 합칠 값이 없는 칸은 빈 문자열로 둡니다.
   · 표 하나는 6열·10행 이내로, 긴 설명은 표 밖 문단으로 씁니다.
 - 확인되지 않은 수치·고유명사는 지어내지 말고 '○○', '[확인 필요]' 처럼 자리표시로 남깁니다. 사용자가 준 사실은 정확히 반영합니다.
+- 굵게 강조할 핵심어는 **핵심어** 처럼 별표 두 개로 감쌉니다. 스타일 설명서에 '강조' 습관이 적힌 수준에서만,
+  그 비율만큼 쓰고, 강조 습관이 없는 수준에서는 쓰지 않습니다. 제목·표 안에서는 쓰지 않습니다.
 - meta 에는 작성 정보 줄(예: 날짜와 부서)을 쓰고, 작성자가 그런 줄을 쓰지 않으면 빈 문자열로 둡니다."""
 
 

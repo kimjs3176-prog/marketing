@@ -134,6 +134,7 @@ class Para:
     indent_pt: float = 0.0
     role: str = "body"     # title | meta | L1.. | note | body | table | empty
     table: dict | None = None
+    emph: tuple | None = None     # (강조 글자모양 id, 강조된 글, 내용 맨 앞인가)
 
     @property
     def content(self) -> str:
@@ -198,7 +199,38 @@ def analyze_paragraph(i: int, p, header: HeaderInfo) -> Para:
     lead = len(text) - len(text.lstrip(" 　"))
     spaces = text[:lead].count(" ") * 0.5 + text[:lead].count("　")
     indent = (pp["left"] + max(pp["intent"], 0)) / 100 + spaces * ch["size"]
-    return Para(i, "p", text, ch, pp, marker=marker, indent_pt=round(indent, 1))
+    return Para(i, "p", text, ch, pp, marker=marker, indent_pt=round(indent, 1),
+                emph=_find_emphasis(p, header, ch, marker[2] if marker else 0))
+
+
+def _find_emphasis(p, header: "HeaderInfo", body_char: dict, prefix_len: int):
+    """문단 내용 중 본문 글자와 달리 굵게(또는 다른 색으로) 쓴 부분 — 핵심어 강조 습관."""
+    pos, found, content_len, prev_emph = 0, [], 0, False
+    for run in p:
+        if local(run) != "run":
+            continue
+        txt = "".join(t_text(t) for t in run if local(t) == "t")
+        start, pos = pos, pos + len(txt)
+        if pos <= prefix_len or not txt:
+            continue
+        content_len += len(txt.strip())
+        c = header.chars.get(run.get("charPrIDRef"), body_char)
+        is_emph = (c["bold"] and not body_char["bold"]) or (
+            c["color"] != body_char["color"] and c["bold"] == body_char["bold"] and c["color"] not in ("#000000", "#000"))
+        if is_emph and txt.strip():
+            if prev_emph and found:                       # 이어진 강조 조각은 하나로
+                cid, t0, lead = found[-1]
+                found[-1] = (cid, t0 + txt, lead)
+            else:
+                found.append((run.get("charPrIDRef"), txt, start <= prefix_len + 1))
+        prev_emph = is_emph if txt.strip() else prev_emph
+    if not found:
+        return None
+    emph_len = sum(len(t) for _, t, _ in found)
+    if emph_len >= content_len * 0.7:          # 문단 대부분이 굵으면 '강조'가 아니라 그 수준의 글자모양
+        return None
+    cid, text, lead = found[0]
+    return cid, text.strip(), lead
 
 
 # ---------------------------------------------------------------- 문체
@@ -274,6 +306,9 @@ def _style_entry(paras: list[Para], key: str, label: str) -> dict:
         "line": _mode(p.para["line"] for p in paras),
         "avg_len": round(statistics.mean(len(p.content) for p in paras)),
         "examples": [p.content for p in paras[:3] if p.content],
+        "emphasis": round(sum(1 for p in paras if p.emph) / len(paras), 2),
+        "emph_lead": round(sum(1 for p in paras if p.emph and p.emph[2]) / max(1, sum(1 for p in paras if p.emph)), 2),
+        "emph_examples": [p.emph[1] for p in paras if p.emph][:3],
     }
 
 

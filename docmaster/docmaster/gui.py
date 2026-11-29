@@ -22,6 +22,7 @@ from . import __version__
 from .analyzer import ALIGN_KO, line_label
 from .drafter import DEFAULT_MODEL, LENGTHS
 from .report import blocks_html
+from .facts import missing_facts
 from .service import make_blocks, render, verify
 from .store import APP_NAME, Library, resource_path
 
@@ -410,7 +411,7 @@ class MainWindow(QMainWindow):
         box.setFixedWidth(540)
         lay.addWidget(label("잘 쓴 문서의 서식,\n이제 모두가 쓸 수 있어요", "h1"))
         lay.addSpacing(6)
-        lay.addWidget(label("문서 잘 쓰는 직원의 HWPX 문서를 넣으면 대표 서식을 찾아 드려요. "
+        lay.addWidget(label("문서 잘 쓰는 직원의 한글 문서(HWP·HWPX)를 넣으면 대표 서식을 찾아 드려요. "
                             "그 서식으로 템플릿을 받거나, 주제만 주고 초안을 받아 보세요.", "h1sub", wrap=True))
         lay.addSpacing(18)
         for n, t in enumerate(["직원을 추가하고 그 직원이 쓴 문서를 넣어요", "대표 서식을 확인해요",
@@ -630,7 +631,7 @@ class MainWindow(QMainWindow):
         area, lay = self._scroll()
         box, self.docs_lay = card(spacing=4)
         lay.addWidget(box)
-        hint = label("HWPX 파일을 창에 끌어다 놓아도 돼요. HWP 문서는 한글에서 '다른 이름으로 저장 → HWPX'로 바꿔 주세요.",
+        hint = label("한글 문서(.hwpx, .hwp)를 창에 끌어다 놓아도 돼요. HWP는 자동으로 HWPX로 바꿔 보관해요.",
                      "faint", wrap=True)
         hint.setContentsMargins(8, 0, 8, 0)
         lay.addWidget(hint)
@@ -865,7 +866,7 @@ class MainWindow(QMainWindow):
             clear_layout(self.profile_lay)
             box, bl = card(margins=(32, 32, 32, 32))
             bl.addWidget(label("아직 분석할 문서가 없어요", "h2"))
-            bl.addWidget(label("이 직원이 쓴 HWPX 문서를 창에 끌어다 놓거나 아래 버튼으로 넣어 주세요.", "sub", wrap=True))
+            bl.addWidget(label("이 직원이 쓴 한글 문서(.hwpx, .hwp)를 창에 끌어다 놓거나 아래 버튼으로 넣어 주세요.", "sub", wrap=True))
             b = QPushButton("문서 추가")
             b.setObjectName("primary")
             b.clicked.connect(self.add_documents)
@@ -916,13 +917,13 @@ class MainWindow(QMainWindow):
             name = self.current_employee()
             if not name:
                 return
-        files, _ = QFileDialog.getOpenFileNames(self, f"{display_name(name)}님의 문서 선택", "", "한글 문서 (*.hwpx)")
+        files, _ = QFileDialog.getOpenFileNames(self, f"{display_name(name)}님의 문서 선택", "", "한글 문서 (*.hwpx *.hwp)")
         if files:
             self._add_files(name, files)
 
     def add_bulk(self, files=None):
         if not files:
-            files, _ = QFileDialog.getOpenFileNames(self, "여러 직원의 문서 선택", "", "한글 문서 (*.hwpx)")
+            files, _ = QFileDialog.getOpenFileNames(self, "여러 직원의 문서 선택", "", "한글 문서 (*.hwpx *.hwp)")
         if not files:
             return
         groups = self.lib.group_by_creator(files)
@@ -958,9 +959,9 @@ class MainWindow(QMainWindow):
             e.acceptProposedAction()
 
     def dropEvent(self, e):
-        files = [u.toLocalFile() for u in e.mimeData().urls() if u.toLocalFile().lower().endswith(".hwpx")]
+        files = [u.toLocalFile() for u in e.mimeData().urls() if u.toLocalFile().lower().endswith((".hwpx", ".hwp"))]
         if not files:
-            self.toast("HWPX 파일만 넣을 수 있어요")
+            self.toast("한글 문서(.hwpx, .hwp)만 넣을 수 있어요")
             return
         name = self.current_employee()
         if name:
@@ -1001,7 +1002,8 @@ class MainWindow(QMainWindow):
         def job():
             blocks = make_blocks(prof, mode, **kwargs)
             data = render(prof, blocks, base)
-            return blocks, data, verify(data)
+            missing = missing_facts(kwargs["request"], blocks) if mode == "draft" else []
+            return blocks, data, verify(data), missing
 
         self.make_btn.setEnabled(False)
         self.make_btn.setText("초안을 쓰고 있어요… (30초~1분)" if mode == "draft" else "만들고 있어요…")
@@ -1016,7 +1018,7 @@ class MainWindow(QMainWindow):
         self.make_btn.setText("초안 작성하기" if self.mode_draft.isChecked() else "템플릿 만들기")
 
     def _made(self, prof, topic, res):
-        blocks, data, issues = res
+        blocks, data, issues, missing = res
         self._reset_make_btn()
         if issues:
             QMessageBox.warning(self, "확인이 필요해요", "만든 문서에서 문제가 발견됐어요. '서식을 가져올 문서'를 바꿔 보세요.\n\n"
@@ -1038,7 +1040,10 @@ class MainWindow(QMainWindow):
         self.lib.set_config(save_dir=str(Path(path).parent))
         self.last_saved = Path(path)
         self.result_label.setText(f"{kind}을 저장했어요")
-        self.result_path.setText(path)
+        note = ""
+        if missing:
+            note = ("\n\n⚠ 요청 자료 중 초안에 없는 내용 — 직접 확인해 주세요: " + ", ".join(missing))
+        self.result_path.setText(path + note)
         self.result_card.show()
         self.toast(f"{kind}을 저장했어요")
 

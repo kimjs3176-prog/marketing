@@ -171,8 +171,8 @@ def test_library(tmp_path):
     assert len(names) == 3
     prof = lib.profile(names[0])
     assert prof is not None and prof.summary["doc_count"] >= 2
-    errs = lib.add_documents(names[0], [tmp_path / "없음.hwp"])
-    assert errs and "HWPX" in errs[0]
+    errs = lib.add_documents(names[0], [tmp_path / "없음.docx"])
+    assert errs and "한글 문서" in errs[0]
     lib.set_config(model="claude-opus-5-5")
     assert lib.config()["model"] == "claude-opus-5-5"
 
@@ -393,3 +393,96 @@ def test_basic_table_when_no_table_in_docs(tmp_path):
     with zipfile.ZipFile(tmp_path / "out.hwpx") as z:
         sec = z.read("Contents/section0.xml").decode()
     assert 'rowCnt="3"' in sec and "|" not in "".join(lines)
+
+
+# ---------------------------------------------------------------- HWP 직접 넣기
+def test_hwp_input_roundtrip(tmp_path):
+    from hwpx.hwp5.writer import write_hwp5
+    from docmaster.hwpxio import HwpxPackage
+    src = sorted(SAMPLES.glob("이기획_*.hwpx"))[0]
+    with zipfile.ZipFile(src) as z:
+        hwp = write_hwp5({n: z.read(n) for n in z.namelist()})
+    assert hwp[:4] == b"\xd0\xcf\x11\xe0"                       # HWP 5.0 (OLE) 파일
+    f = tmp_path / "기획안.hwp"
+    f.write_bytes(hwp)
+    a, b = analyze_document(src), analyze_document(f)
+    assert [lv["label"] for lv in a.levels] == [lv["label"] for lv in b.levels]
+    assert (a.title, a.body["font"], a.body["size"]) == (b.title, b.body["font"], b.body["size"])
+    lib = Library(tmp_path / "lib")
+    assert lib.add_documents("이기획", [f]) == []
+    assert [p.name for p in lib.documents("이기획")] == ["기획안.hwpx"]     # HWPX 로 바꿔 보관
+    assert HwpxPackage.open(lib.documents("이기획")[0]).files["mimetype"].startswith(b"application/hwp")
+    texts(render(lib.profile("이기획"), make_blocks(lib.profile("이기획"), "template")), tmp_path)
+    bad = tmp_path / "깨짐.hwp"
+    bad.write_bytes(b"\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1" + b"\0" * 600)
+    errs = lib.add_documents("이기획", [bad])
+    assert errs and "깨짐.hwp" in errs[0]
+
+
+# ---------------------------------------------------------------- 핵심어 강조
+def test_emphasis_habit_and_rendering(stress, tmp_path):
+    import re
+    from docmaster.drafter import blocks_from_json, style_brief
+    prof = stress["최정리"]
+    lv2 = prof.representative.levels[1]
+    assert lv2["emphasis"] >= 0.5 and lv2["emph_lead"] >= 0.5 and "(장비 지원)" in " ".join(
+        lv for d in prof.docs for l in d.levels for lv in l["emph_examples"])
+    assert "강조" in style_brief(prof)
+    texts(render(prof, blocks_from_json({"title": "강조", "meta": "", "blocks": [
+        {"kind": "item", "level": 2, "text": "**(판로 지원)** 상세페이지 제작 지원", "rows": []},
+        {"kind": "item", "level": 2, "text": "강조 없는 문장", "rows": []},
+        {"kind": "table", "level": 1, "text": "", "rows": [["**구분**", "값"], ["가", "1건"]]}]})), tmp_path)
+    with zipfile.ZipFile(tmp_path / "out.hwpx") as z:
+        sec, head = z.read("Contents/section0.xml").decode(), z.read("Contents/header.xml").decode()
+    bold = set(re.findall(r'<hh:charPr id="(\d+)"(?:(?!</hh:charPr>).)*<hh:bold/>', head, re.S))
+    runs = dict((t, c) for c, t in re.findall(r'<hp:run charPrIDRef="(\d+)"><hp:t>([^<]+)</hp:t>', sec))
+    assert runs["(판로 지원)"] in bold and runs[" 상세페이지 제작 지원"] not in bold
+    assert runs["강조 없는 문장"] not in bold
+    assert "**" not in sec
+    # 템플릿: 강조 습관이 있는 수준에만 굵은 [핵심어] 자리
+    tb = make_blocks(prof, "template")
+    assert any(b.text.startswith("**[핵심어]**") and b.level == 2 for b in tb)
+    assert not any("[핵심어]" in b.text and b.level != 2 for b in tb)
+
+
+# ---------------------------------------------------------------- 요청 사실 누락 검사
+def test_extract_and_missing_facts():
+    from docmaster.composer import Block
+    from docmaster.facts import extract_facts, missing_facts
+    req = "목표 450건, 기술료 40억 원. 2027. 3. 15.(월) 14:00 「농업기술 박람회」 개최, 예산 2억원, 만족도 4.6점, +3.2%p, 1단계"
+    assert extract_facts(req) == ["450건", "40억 원", "2027. 3. 15.", "14:00", "농업기술 박람회", "2억원", "4.6점", "+3.2%p"]
+    blocks = [Block("item", "목표 450 건, 기술료 40억원"), Block("table", rows=[["일시", "2027. 3. 15. 14:00"]]),
+              Block("item", "**농업기술 박람회** 개최")]
+    assert missing_facts(req, blocks) == ["2억원", "4.6점", "+3.2%p"]
+
+
+def test_draft_retry_when_facts_missing(tmp_path):
+    prof = profiles()["김보고"]
+    first = {"title": "계획", "meta": "", "blocks": [{"kind": "item", "level": 1, "text": "목표", "rows": []},
+                                                    {"kind": "item", "level": 2, "text": "계약 확대", "rows": []}]}
+    second = {"title": "계획", "meta": "", "blocks": [{"kind": "item", "level": 1, "text": "목표", "rows": []},
+                                                     {"kind": "item", "level": 2, "text": "계약 450건 달성", "rows": []}]}
+    sent = []
+
+    def handler(request):
+        body = json.loads(request.content)
+        sent.append(body["messages"][0]["content"])
+        draft = first if len(sent) == 1 else second
+        text = json.dumps(draft, ensure_ascii=False)
+        ev = [("message_start", {"type": "message_start", "message": {"id": "m", "type": "message", "role": "assistant",
+               "model": "claude-opus-5-5", "content": [], "stop_reason": None, "stop_sequence": None,
+               "usage": {"input_tokens": 1, "output_tokens": 1}}}),
+              ("content_block_start", {"type": "content_block_start", "index": 0, "content_block": {"type": "text", "text": ""}}),
+              ("content_block_delta", {"type": "content_block_delta", "index": 0, "delta": {"type": "text_delta", "text": text}}),
+              ("content_block_stop", {"type": "content_block_stop", "index": 0}),
+              ("message_delta", {"type": "message_delta", "delta": {"stop_reason": "end_turn", "stop_sequence": None},
+                                 "usage": {"output_tokens": 5}}),
+              ("message_stop", {"type": "message_stop"})]
+        return httpx.Response(200, headers={"content-type": "text/event-stream"},
+                              content="".join(f"event: {e}\ndata: {json.dumps(d, ensure_ascii=False)}\n\n" for e, d in ev).encode())
+
+    client = anthropic.Anthropic(api_key="k", base_url="https://api.anthropic.com",
+                                 http_client=httpx.Client(transport=httpx.MockTransport(handler)))
+    blocks = make_blocks(prof, "draft", topic="계획", request="계약 450건 달성", client=client)
+    assert len(sent) == 2 and "[반드시 반영]" in sent[1] and "450건" in sent[1]
+    assert any("450건" in b.text for b in blocks)

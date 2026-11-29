@@ -54,6 +54,10 @@ jobs:
           $samples = Get-ChildItem samples -Filter "김보고_*.hwpx" | ForEach-Object { $_.FullName }
           & "dist/문서의달인/문서의달인-cli.exe" template @samples -o "$env:RUNNER_TEMP/check.hwpx"
           if (-not (Test-Path "$env:RUNNER_TEMP/check.hwpx")) { exit 1 }
+          # HWP(구형) 파일도 exe 로 바로 읽히는지: 샘플을 HWP 로 바꿔 분석
+          python -c "import zipfile,sys; from hwpx.hwp5.writer import write_hwp5; z=zipfile.ZipFile(sys.argv[1]); open(sys.argv[2],'wb').write(write_hwp5({n: z.read(n) for n in z.namelist()}))" $samples[0] "$env:RUNNER_TEMP/check.hwp"
+          & "dist/문서의달인/문서의달인-cli.exe" analyze "$env:RUNNER_TEMP/check.hwp"
+          if ($LASTEXITCODE -ne 0) { exit 1 }
 
       - name: 압축
         shell: pwsh

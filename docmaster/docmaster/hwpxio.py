@@ -32,6 +32,27 @@ def to_bytes(root) -> bytes:
     return XML_DECL + etree.tostring(root, encoding="utf-8")
 
 
+OLE_MAGIC = b"\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1"
+
+
+def hwp_to_hwpx_files(data: bytes) -> dict[str, bytes]:
+    """HWP 5.0 바이너리를 python-hwpx 변환기로 HWPX 파일 묶음으로 바꾼다."""
+    try:
+        from hwpx.hwp5.package import convert, to_hwpx_bytes
+    except ImportError as e:                        # pragma: no cover
+        raise ValueError("HWP 변환기를 불러오지 못했습니다. 한글에서 HWPX로 저장해 넣어 주세요.") from e
+    try:
+        converted = convert(data)
+        packed = to_hwpx_bytes(converted.files)
+    except Exception as e:  # noqa: BLE001 — 암호·배포용 문서, 손상 파일 등
+        msg = str(e)
+        if any(k in msg.lower() for k in ("encrypt", "password", "distribut", "암호", "배포")):
+            raise ValueError("암호가 걸렸거나 배포용으로 저장된 HWP 문서는 읽을 수 없습니다.") from e
+        raise ValueError(f"HWP 문서를 변환하지 못했습니다 ({msg[:80]}). 한글에서 HWPX로 저장해 넣어 주세요.") from e
+    with zipfile.ZipFile(io.BytesIO(packed)) as z:
+        return {n: z.read(n) for n in z.namelist() if not n.endswith("/")}
+
+
 class HwpxPackage:
     """zip 안의 파일을 순서대로 보관한다 (mimetype 은 항상 첫 번째, 무압축)."""
 
@@ -41,6 +62,8 @@ class HwpxPackage:
     @classmethod
     def open(cls, source: str | Path | bytes) -> "HwpxPackage":
         data = source if isinstance(source, bytes) else Path(source).read_bytes()
+        if data[:8] == OLE_MAGIC:                 # 한글 97~2022 의 .hwp (HWP 5.0) → HWPX 로 변환해 읽는다
+            return cls(hwp_to_hwpx_files(data))
         try:
             with zipfile.ZipFile(io.BytesIO(data)) as z:
                 files = {n: z.read(n) for n in z.namelist() if not n.endswith("/")}

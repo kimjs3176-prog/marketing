@@ -1,6 +1,7 @@
 """대표 서식 요약 화면(HTML). Qt QTextBrowser 가 그릴 수 있는 단순한 HTML만 쓴다."""
 from __future__ import annotations
 
+import re
 from html import escape
 
 from .analyzer import ALIGN_KO, EmployeeProfile, line_label
@@ -86,7 +87,7 @@ def blocks_html(blocks: list[Block], prof: EmployeeProfile) -> str:
     counters: dict[int, int] = {}
     out = ['<div style="font-size:11pt">']
     for b in blocks:
-        t = escape(b.text)
+        t = re.sub(r"\*\*([^*]+)\*\*", r"<b>\1</b>", escape(b.text))
         if b.kind == "title":
             out.append(f'<p align="center" style="font-size:16pt"><b>{t}</b></p>')
         elif b.kind == "meta":
