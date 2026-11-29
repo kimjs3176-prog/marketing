@@ -151,7 +151,18 @@ def _table_info(tbl, header: HeaderInfo) -> dict:
         ps = cell_paragraphs(first_row[0])
         if ps:
             head_char = _dominant_char(ps[0], header)
+    # 항목|내용 표: 머리행 없이 모든 행의 첫 칸만 음영
+    label_col = False
+    if len(rows) >= 2:
+        pairs = []
+        for r in rows:
+            tcs = [c for c in r if local(c) == "tc"]
+            if len(tcs) >= 2:
+                pairs.append((header.fills.get(tcs[0].get("borderFillIDRef")),
+                              header.fills.get(tcs[-1].get("borderFillIDRef"))))
+        label_col = len(pairs) == len(rows) and all(a and a != b for a, b in pairs)
     return {
+        "label_col": label_col,
         "rows": int(tbl.get("rowCnt", len(rows) or 1)),
         "cols": int(tbl.get("colCnt", len(first_row) or 1)),
         "cells": len(cells),
@@ -270,6 +281,20 @@ _T_RE = re.compile(rb"<hp:t>([^<]*)</hp:t>")
 TITLE_SKIP = re.compile(r"^[\d\s.\-/()~:·,]*$|^\d{4}\s*\.\s*\d{1,2}\s*\.?\s*$|^\d{4}년\s*\d{1,2}월")
 
 
+UNIT_RE = re.compile(r"^\s*[\(（<〈]?\s*단\s*위\s*[:：]")
+LABEL_RE = re.compile(r"^\s*(수\s*신|\(?\s*경\s*유\s*\)?|제\s*목|붙\s*임|참\s*조|발\s*신)\s*[:：]?\s+(?=\S)")
+
+
+def label_name(text: str) -> str:
+    m = LABEL_RE.match(text)
+    return re.sub(r"[\s()]", "", m.group(1)) if m else ""
+
+
+def label_content(text: str) -> str:
+    m = LABEL_RE.match(text)
+    return text[m.end():].strip() if m else text.strip()
+
+
 def main_section(pkg: HwpxPackage) -> str:
     """글이 가장 많은 구역(본문). 표지·목차가 앞 구역에 따로 있는 문서를 위해."""
     paths = pkg.section_paths()
@@ -344,6 +369,20 @@ def analyze_document(source: str | Path, pkg: HwpxPackage | None = None) -> DocP
         for p in groups[k]:
             p.role = "note"
 
+    # 표 위 단위 줄, 공문 라벨 줄(수신·제목·붙임 …), 끝의 발신명의
+    for p in text_paras:
+        if p.role == "body" and UNIT_RE.match(p.text):
+            p.role = "unit"
+        elif p.role in ("body", "meta") and LABEL_RE.match(p.text):
+            p.role = "label"
+    subject = next((p for p in text_paras if p.role == "label" and label_name(p.text) == "제목"), None)
+    if subject is not None and title_para is not None and title_para.kind == "p":
+        title_para.role = "org"          # 공문 맨 위 기관명 — 제목은 '제목' 줄에 있다
+    last = next((p for p in reversed(content) if p.kind == "p"), None)
+    if last is not None and last.role == "body" and last.para.get("align") == "CENTER" and \
+            last.char["size"] >= body_size * 1.3:
+        last.role = "sign"
+
     # 작성 정보(날짜·부서) 줄: 제목 바로 뒤, 첫 머리기호 전의 짧은 일반 문단 (표지처럼 제목 앞에 있는 짧은 줄 포함)
     if title_para is not None:
         for p in content[:content.index(title_para)]:
@@ -367,9 +406,14 @@ def analyze_document(source: str | Path, pkg: HwpxPackage | None = None) -> DocP
                        "align": title_para.para.get("align"), "in_table": title_para.kind == "table"}
     title_text = (title_para.table["first_text"] if title_para is not None and title_para.kind == "table"
                   else title_para.text.strip() if title_para is not None else "")
+    if subject is not None:
+        title_text = label_content(subject.text)
+        title_style = {"font": subject.char["font"], "size": subject.char["size"], "bold": subject.char["bold"],
+                       "color": subject.char["color"], "align": subject.para.get("align"), "in_table": False}
 
     tables = [p for p in paras if p.kind == "table" and p.role == "table"]
-    writing_paras = [p for p in text_paras if p.role in ("body", "note") or p.role.startswith("L")]
+    writing_paras = [p for p in text_paras if (p.role in ("body", "note") or p.role.startswith("L"))
+                     and len(p.content) >= 15]
     endings = Counter(e for e in (classify_ending(p.content) for p in writing_paras) if e)
     total_end = sum(endings.values()) or 1
     gae = sum(v for k, v in endings.items() if "개조식" in k)

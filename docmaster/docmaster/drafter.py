@@ -74,6 +74,9 @@ def style_brief(profile: EmployeeProfile, include_examples: bool = True) -> str:
     t = s["tables"]
     lines.append(f"[표] 문서당 평균 {t['per_doc']}개" + (" — 수치·비교·일정은 표로 정리하는 편" if t["per_doc"] >= 0.5 else
                                                      " — 표는 꼭 필요할 때만"))
+    if any(p.role == "label" for p in rep.paragraphs):
+        lines.append("[공문 형식] 기관명·수신·제목·붙임·발신명의 줄은 프로그램이 원본 양식대로 넣습니다. title 에 제목만, "
+                     "blocks 에는 본문(1. 가. 1) 가) 수준)만 쓰고 '붙임'·'끝.' 문구는 쓰지 마세요.")
     lines.append(f"[작성 정보 줄] {'제목 아래에 날짜·부서를 적음' if any(p.role == 'meta' for p in rep.paragraphs) else '없음'}")
     return "\n".join(x for x in lines if x)
 

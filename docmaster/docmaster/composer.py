@@ -57,6 +57,8 @@ class Block:
     text: str = ""
     level: int = 1
     rows: list[list[str]] = field(default_factory=list)
+    header: bool = True        # 표: 첫 행이 머리행인가 (항목|내용 표는 False)
+    name: str = ""             # label: 수신·제목·붙임 …
 
     @classmethod
     def from_dict(cls, d: dict) -> "Block":
@@ -157,7 +159,13 @@ class Composer:
         self._tbl_id = 1000
         self.header = parse_xml(self.pkg.files["Contents/header.xml"])
         self._derived: dict = {}
-        self.table_protos = [p for p in base.paragraphs if p.role == "table" and p.table]
+        # 맨 앞 머리 표(결재란·기관 띠)는 본뜰 표에서 뺀다
+        self.table_protos = [p for p in base.paragraphs if p.role == "table" and p.table
+                             and not (p is base.paragraphs[0])]
+        self.label_protos = {}
+        for p in base.paragraphs:
+            if p.role == "label":
+                self.label_protos.setdefault(az.label_name(p.text), p)
 
     def _table_proto(self, rows: list[list[str]]) -> az.Para | None:
         """만들 표와 모양이 가장 비슷한 원본 표: 한 칸 상자 / 한 줄 상자 / 여러 줄 자료 표."""
@@ -169,7 +177,7 @@ class Composer:
         want = kind(nrow, ncol)
         same = [p for p in self.table_protos if kind(p.table["rows"], p.table["cols"]) == want]
         if want == "grid":
-            same.sort(key=lambda p: (p.table["head_fill"] is None, abs(p.table["cols"] - ncol)))
+            same.sort(key=lambda p: (p.table["head_fill"] is None, abs(p.table["cols"] - ncol), -p.table["rows"]))
         elif want == "strip":
             same.sort(key=lambda p: abs(p.table["cols"] - ncol))
         return (same or self.table_protos)[0]
@@ -244,6 +252,22 @@ class Composer:
         el = self._text_para(base, None, "※ " + text) if base else None
         return el
 
+    def make_label(self, name: str, content: str):
+        """공문 라벨 줄(수신·제목·붙임): '제목  ' 앞부분은 원본 글자모양 그대로, 내용만 바꾼다."""
+        proto = self.label_protos.get(name) or next(iter(self.label_protos.values()), None)
+        if proto is None:
+            return self.make_body(f"{name}  {content}")
+        el = self._clone(proto)
+        m = az.LABEL_RE.match(proto.text)
+        prefix = proto.text[:m.end()] if m and az.label_name(proto.text) == name else f"{name}  "
+        fill_paragraph(el, m.end() if m else 0, prefix, content)
+        return el
+
+    def make_literal(self, role: str):
+        """기관명·발신명의처럼 원본 글을 그대로 두는 줄."""
+        proto = self._proto(role)
+        return self._clone(proto) if proto is not None else None
+
     def make_body(self, text: str):
         proto = self._proto("body") or (self._proto(f"L{self.depth}") if self.depth else None) \
             or self._proto("meta") or next(p for p in self.doc.paragraphs if p.kind == "p")
@@ -287,7 +311,7 @@ class Composer:
             return cells[cols[-1]]
         return cells[cols[min(ci, len(cols) - 2)] if len(cols) > 2 else cols[-1]]
 
-    def make_table(self, rows: list[list[str]], caption: str = ""):
+    def make_table(self, rows: list[list[str]], caption: str = "", header: bool = True):
         """직원 원본 표의 칸 모양(머리행·첫 열·본문·합계 행)을 열 위치별로 본떠 새 표를 만든다.
 
         - 열 너비: 내용 길이(한글 2, 영숫자 1)에 비례
@@ -300,26 +324,39 @@ class Composer:
         ncol = max(len(r) for r in rows)
         rows = [r + [""] * (ncol - len(r)) for r in rows]
         proto = self._table_proto(rows)
-        if proto is None:
-            return [self.make_body(" | ".join(r)) for r in rows]
-        el = self._clone(proto)
+        if proto is not None:
+            el = self._clone(proto)
+            label_col = bool(proto.table.get("label_col"))
+        else:                                   # 직원 문서에 표가 하나도 없으면 기본 표를 직원 글꼴로 만든다
+            el = self._basic_table_para(ncol)
+            label_col = False
         for t in run_texts(el):
             set_t(t, "")
         tbl = tables_in(el)[0]
+        tbl_rows_before = [tr for tr in tbl if local(tr) == "tr"]
         src_rows = [self._cell_map(tr) for tr in tbl if local(tr) == "tr"]
         src_rows = [r for r in src_rows if r] or [{}]
         head_src = src_rows[0]
         total_src = next((r for r in src_rows[1:] if TOTAL_RE.match(cell_text(r[min(r)]))), None)
         body_src = next((r for r in src_rows[1:] if r is not total_src), None) or head_src
+        if label_col:
+            # 항목|내용 표를 본뜰 때: 라벨 칸 모양 = 머리행·첫 열, 내용 칸 모양 = 나머지
+            lab, val = head_src[min(head_src)], head_src[max(head_src)]
+            head_src, body_src, total_src = {0: lab, 1: lab}, {0: lab, 1: val}, None
 
         sz = tbl.find(f"{{{HP}}}sz")
         total_w = int(sz.get("width", "40000")) if sz is not None else 40000
         widths = column_widths(rows, total_w)
+        # 내용이 거의 빈 표(템플릿)는 원본 표의 열 비율을 그대로 쓴다
+        src_w = self._source_widths(tbl_rows_before)
+        if len(src_w) == ncol and sum(1 for r in rows[1:] for c in r[1:] if c) == 0:
+            widths = [int(total_w * w / sum(src_w)) for w in src_w]
+            widths[-1] = total_w - sum(widths[:-1])
 
         # 첫 열 세로 병합 범위
         span = [1] * len(rows)
         covered = [False] * len(rows)
-        ri = 1
+        ri = 1 if header else 0
         while ri < len(rows):
             j = ri + 1
             while (j < len(rows) and ncol > 1 and rows[ri][0] and rows[j][0] == rows[ri][0]
@@ -350,7 +387,7 @@ class Composer:
         heights = []
         new_trs = []
         for ri, row in enumerate(rows):
-            is_head = ri == 0
+            is_head = ri == 0 and header
             is_total = not is_head and bool(TOTAL_RE.match(row[0]))
             src = head_src if is_head else (total_src if is_total and total_src else body_src)
             tr = tbl.makeelement(f"{{{HP}}}tr", {})
@@ -414,7 +451,91 @@ class Composer:
             sz.set("width", str(sum(widths)))
             sz.set("height", str(sum(heights)))
         if caption.strip():
-            return [self.make_caption(caption.strip(), self._pick(body_src, 1, ncol)), el]
+            unit = self._proto("unit")
+            cap = (self._text_para(unit, None, caption.strip()) if unit is not None
+                   else self.make_caption(caption.strip(), self._pick(body_src, 1, ncol)))
+            return [cap, el]
+        return el
+
+    @staticmethod
+    def _source_widths(trs) -> list[int]:
+        """원본 표에서 병합 없는 첫 행의 열 너비."""
+        for tr in trs:
+            cells = [c for c in tr if local(c) == "tc"]
+            spans = [next((e for e in c if local(e) == "cellSpan"), None) for c in cells]
+            if all(sp is None or sp.get("colSpan", "1") == "1" for sp in spans):
+                return [int(next((e for e in c if local(e) == "cellSz"), {}).get("width", "0") or 0) for c in cells]
+        return []
+
+    def _basic_table_para(self, ncol: int):
+        """표 원본이 없을 때: 가는 실선 + 연회색 머리행 표. 글자는 직원 본문 글꼴(머리행 굵게)."""
+        fills = self.header.find(f".//{{{HH}}}borderFills")
+        base = fills[0]
+        ids = []
+        for color in (None, "#F2F2F2"):
+            b = copy.deepcopy(base)
+            nid = str(max(int(x.get("id", "0")) for x in fills) + 1)
+            b.set("id", nid)
+            for side in ("leftBorder", "rightBorder", "topBorder", "bottomBorder"):
+                e = b.find(f"{{{HH}}}{side}")
+                if e is not None:
+                    e.set("type", "SOLID")
+                    e.set("width", "0.12 mm")
+                    e.set("color", "#000000")
+            d = b.find(f"{{{HH}}}diagonal")
+            if d is not None:
+                d.set("type", "NONE")
+            for old in list(b):
+                if local(old) == "fillBrush":
+                    b.remove(old)
+            if color:
+                fb = b.makeelement(f"{{{HC}}}fillBrush", {})
+                fb.append(fb.makeelement(f"{{{HC}}}winBrush", {"faceColor": color, "hatchColor": "#999999", "alpha": "0"}))
+                b.append(fb)
+            fills.append(b)
+            ids.append(nid)
+        fills.set("itemCnt", str(len(fills)))
+        body_id, head_id = ids
+        proto = self._proto("body") or (self._proto(f"L{self.depth}") if self.depth else None) \
+            or next(p for p in self.doc.paragraphs if p.kind == "p")
+        cell_p = self._clone(proto)
+        for t in run_texts(cell_p):
+            set_t(t, "")
+        cell_p.set("paraPrIDRef", self._derive_para(cell_p.get("paraPrIDRef", "0"), "CENTER", indent=False))
+        head_p = copy.deepcopy(cell_p)
+        for run in (r for r in head_p if local(r) == "run"):
+            run.set("charPrIDRef", self._derive_bold(run.get("charPrIDRef", "0")))
+        pg = next(self.sec.iter(f"{{{HP}}}pagePr"), None)
+        mg = pg.find(f"{{{HP}}}margin") if pg is not None else None
+        width = (int(pg.get("width", "59528")) - int(mg.get("left", "8504")) - int(mg.get("right", "8504")) - 600
+                 if pg is not None and mg is not None else 42000)
+        cw = width // ncol
+        P = lambda tag, **a: f"<hp:{tag} " + " ".join(f'{k}="{v}"' for k, v in a.items()) + "/>"
+        def cell(ci, ri, bid):
+            return (f'<hp:tc name="" header="{1 if ri == 0 else 0}" hasMargin="0" protect="0" editable="0" dirty="0" '
+                    f'borderFillIDRef="{bid}"><hp:subList id="" textDirection="HORIZONTAL" lineWrap="BREAK" '
+                    f'vertAlign="CENTER" linkListIDRef="0" linkListNextIDRef="0" textWidth="0" textHeight="0" '
+                    f'hasTextRef="0" hasNumRef="0"><hp:p/></hp:subList>'
+                    + P("cellAddr", colAddr=ci, rowAddr=ri) + P("cellSpan", colSpan=1, rowSpan=1)
+                    + P("cellSz", width=cw, height=1800)
+                    + P("cellMargin", left=510, right=510, top=141, bottom=141) + "</hp:tc>")
+        xml = (f'<hp:p xmlns:hp="{HP}" id="0" paraPrIDRef="{cell_p.get("paraPrIDRef")}" styleIDRef="0" pageBreak="0" '
+               f'columnBreak="0" merged="0"><hp:run charPrIDRef="0"><hp:tbl id="1" zOrder="0" numberingType="TABLE" '
+               f'textWrap="TOP_AND_BOTTOM" textFlow="BOTH_SIDES" lock="0" dropcapstyle="None" pageBreak="CELL" '
+               f'repeatHeader="1" rowCnt="2" colCnt="{ncol}" cellSpacing="0" borderFillIDRef="{body_id}" noAdjust="0">'
+               + P("sz", width=cw * ncol, widthRelTo="ABSOLUTE", height=3600, heightRelTo="ABSOLUTE", protect=0)
+               + P("pos", treatAsChar=1, affectLSpacing=0, flowWithText=1, allowOverlap=0, holdAnchorAndSO=0,
+                   vertRelTo="PARA", horzRelTo="COLUMN", vertAlign="TOP", horzAlign="LEFT", vertOffset=0, horzOffset=0)
+               + P("outMargin", left=283, right=283, top=283, bottom=283)
+               + P("inMargin", left=510, right=510, top=141, bottom=141)
+               + "<hp:tr>" + "".join(cell(c, 0, head_id) for c in range(ncol)) + "</hp:tr>"
+               + "<hp:tr>" + "".join(cell(c, 1, body_id) for c in range(ncol)) + "</hp:tr>"
+               + "</hp:tbl><hp:t/></hp:run></hp:p>")
+        el = parse_xml(xml.encode())
+        for tc in el.iter(f"{{{HP}}}tc"):
+            sub = next(e for e in tc if local(e) == "subList")
+            sub.remove(sub[0])
+            sub.append(copy.deepcopy(head_p if tc.get("header") == "1" else cell_p))
         return el
 
     def make_caption(self, text: str, cell=None):
@@ -559,9 +680,13 @@ class Composer:
             elif b.kind == "note":
                 el = self.make_note(b.text)
             elif b.kind == "table":
-                el = self.make_table(b.rows, b.text)
+                el = self.make_table(b.rows, b.text, header=b.header)
             elif b.kind == "empty":
                 el = self.make_empty()
+            elif b.kind == "label":
+                el = self.make_label(b.name, b.text)
+            elif b.kind in ("org", "sign"):
+                el = self.make_literal(b.kind)
             else:
                 el = self.make_body(b.text)
             if el is None:
@@ -644,7 +769,14 @@ class Composer:
         files["Contents/content.hpf"] = to_bytes(hpf)
 
         # 미리보기 글: 한글처럼 본문 XML 순서 그대로 (표 안 글 포함)
-        text = "\r\n".join(t for t in (para_text(p).strip() for p in sec.iter(f"{{{HP}}}p")) if t)
+        lines, cur = [], None
+        for t in sec.iter(f"{{{HP}}}t"):                    # XML 에 글자가 나오는 순서 그대로 (머리말 포함)
+            par = t.getparent().getparent()
+            if par is not cur:
+                lines.append("")
+                cur = par
+            lines[-1] += t_text(t)
+        text = "\r\n".join(x.strip() for x in lines if x.strip())
         if "Preview/PrvText.txt" in files:
             files["Preview/PrvText.txt"] = text[:1024].encode("utf-8")
         if "Preview/PrvImage.png" in files:
@@ -666,6 +798,8 @@ MAX_TABLES = 4
 
 def _template_table(p: az.Para) -> list[list[str]]:
     src = (p.table or {}).get("texts") or [[""]]
+    if (p.table or {}).get("label_col"):                 # 항목|내용 표: 항목은 남기고 내용만 비운다
+        return [[r[0] if len(r[0]) <= 15 else "[항목]"] + ["" for _ in r[1:]] for r in src]
     if len(src) == 1 and len(src[0]) == 1:           # 한 칸 상자: 장 제목 띠·강조 상자
         t = src[0][0]
         return [[t if 0 < len(t) <= 15 else ("[장 제목]" if len(t) <= 40 else "[강조 내용]")]]
@@ -682,6 +816,9 @@ def template_blocks(doc: az.DocProfile, keep_headings: bool = True, title: str |
     """
     blocks: list[Block] = []
     prev_role, run_len, in_section, tables = None, 0, 0, 0
+    caption = ""
+    LABEL_FILL = {"수신": "[수신처]", "경유": "[경유]", "참조": "[참조]", "발신": "[발신]",
+                  "붙임": "[붙임 문서명] 1부.  끝.", "제목": title or "[문서 제목]"}
     for p in doc.paragraphs:
         role = p.role
         if len(blocks) >= MAX_BLOCKS:
@@ -713,19 +850,47 @@ def template_blocks(doc: az.DocProfile, keep_headings: bool = True, title: str |
             blocks.append(Block("item", text, level=lvl))
         elif role == "note":
             blocks.append(Block("note", "[참고 사항]"))
+        elif role == "unit":
+            caption = "(단위: [단위])"
+        elif role == "label":
+            name = az.label_name(p.text)
+            blocks.append(Block("label", LABEL_FILL.get(name, "[내용]"), name=name))
+        elif role in ("org", "sign"):
+            blocks.append(Block(role))
         elif role == "table":
             if tables >= MAX_TABLES:
                 continue
             tables += 1
-            blocks.append(Block("table", rows=_template_table(p)))
+            blocks.append(Block("table", caption, rows=_template_table(p),
+                                header=not (p.table or {}).get("label_col")))
+            caption = ""
         elif role == "empty":
             if blocks and blocks[-1].kind != "empty":
                 blocks.append(Block("empty"))
         else:
             blocks.append(Block("body", "[본문 내용]"))
-    if not any(b.kind == "title" for b in blocks):
+    if not any(b.kind == "title" or (b.kind == "label" and b.name == "제목") for b in blocks):
         blocks.insert(0, Block("title", title or "[문서 제목]"))
     return blocks
+
+
+def frame_blocks(doc: az.DocProfile, blocks: list[Block]) -> list[Block]:
+    """초안을 기준 문서의 고정 틀(기관명·수신·제목 줄·붙임·발신명의)에 끼운다."""
+    roles = [p.role for p in doc.paragraphs]
+    if not any(r in ("org", "label", "sign") for r in roles):
+        return blocks
+    title = next((b.text for b in blocks if b.kind == "title"), "")
+    tmpl = template_blocks(doc, keep_headings=False, title=title)
+    head, tail, seen_body = [], [], False
+    for b in tmpl:
+        if b.kind in ("item", "body", "note", "table"):
+            seen_body = True
+            continue
+        if b.kind in ("org", "label", "sign"):
+            (tail if seen_body else head).append(b)
+    has_subject = any(b.kind == "label" and b.name == "제목" for b in head)
+    body = [b for b in blocks if not (has_subject and b.kind == "title")]
+    return head + body + tail
 
 
 def write(path: str | Path, data: bytes) -> Path:

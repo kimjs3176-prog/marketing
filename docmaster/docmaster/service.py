@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 from .analyzer import DocProfile, EmployeeProfile
-from .composer import Block, Composer, template_blocks
+from .composer import Block, Composer, frame_blocks, template_blocks
 from .drafter import DEFAULT_MODEL, draft_with_claude, offline_draft
 
 
@@ -14,15 +14,32 @@ def make_blocks(profile: EmployeeProfile, mode: str, topic: str = "", request: s
     if mode == "template":
         return template_blocks(base, keep_headings=keep_headings, title=topic.strip() or None)
     if mode == "draft":
-        return draft_with_claude(profile, topic, request, length, dept, api_key=api_key, model=model,
-                                 include_examples=include_examples)
+        return frame_blocks(base, draft_with_claude(profile, topic, request, length, dept, api_key=api_key,
+                                                    model=model, include_examples=include_examples))
     if mode == "outline":
         return offline_draft(profile, topic, dept)
     raise ValueError(mode)
 
 
+def pick_base(profile: EmployeeProfile, blocks: list[Block]) -> DocProfile:
+    """만들 내용에 필요한 서식(표·※·수준 깊이)을 가진 문서 중 대표 문서에 가장 가까운 것."""
+    from .analyzer import _distance
+    rep = profile.representative
+    need_table = any(b.kind == "table" and b.rows and (len(b.rows) > 1 or len(b.rows[0]) > 1) for b in blocks)
+    need_note = any(b.kind == "note" for b in blocks)
+    depth = max((b.level for b in blocks if b.kind == "item"), default=0)
+
+    def missing(d: DocProfile) -> int:
+        roles = {p.role for p in d.paragraphs}
+        grid = any(p.role == "table" and p.table and p.table["cells"] > 1 and p is not d.paragraphs[0]
+                   for p in d.paragraphs)
+        return (need_table and not grid) + (need_note and "note" not in roles) + max(0, depth - len(d.levels))
+
+    return min(profile.docs, key=lambda d: (missing(d), d is not rep, _distance(d, rep)))
+
+
 def render(profile: EmployeeProfile, blocks: list[Block], base: DocProfile | None = None) -> bytes:
-    base = base or profile.representative
+    base = base or pick_base(profile, blocks)
     title = next((b.text for b in blocks if b.kind == "title"), "")
     return Composer(base).compose(blocks, title_for_meta=title)
 

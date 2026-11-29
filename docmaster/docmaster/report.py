@@ -122,6 +122,12 @@ def blocks_html(blocks: list[Block], prof: EmployeeProfile) -> str:
                     cells.append(f"<td{rs}{align}>{escape(c) or '&nbsp;'}</td>")
                 out.append(f"<tr{bg}>" + "".join(cells) + "</tr>")
             out.append("</table>")
+        elif b.kind == "label":
+            out.append(f"<p><b>{escape(b.name)}</b>&nbsp;&nbsp;{t}</p>")
+        elif b.kind in ("org", "sign"):
+            src = next((p.text.strip() for p in prof.representative.paragraphs if p.role == b.kind), "")
+            size = "18pt" if b.kind == "org" else "15pt"
+            out.append(f'<p align="center" style="font-size:{size}"><b>{escape(src)}</b></p>')
         elif b.kind == "empty":
             out.append("<p>&nbsp;</p>")
         else:

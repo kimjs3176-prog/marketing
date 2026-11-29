@@ -307,3 +307,89 @@ def test_column_widths_and_number_regex():
     for no in ["2027. 3. ~ 12.", "1단계", "가공·안전", "4억 2천만 원"]:
         assert not NUM_RE.match(no), no
     assert TOTAL_RE.match("합 계") and TOTAL_RE.match("소계") and not TOTAL_RE.match("합계 금액 산정")
+
+
+# ---------------------------------------------------------------- 까다로운 가상 문서 (tools/make_stress_docs.py)
+def _stress(tmp_path_factory) -> dict[str, EmployeeProfile]:
+    import importlib.util
+    spec = importlib.util.spec_from_file_location("make_stress_docs",
+                                                  Path(__file__).resolve().parent.parent / "tools" / "make_stress_docs.py")
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    out = tmp_path_factory.mktemp("stress")
+    groups: dict[str, list] = {}
+    for f in mod.build_all(out):
+        d = analyze_document(f)
+        groups.setdefault(d.creator, []).append(d)
+    return {n: EmployeeProfile.build(n, ds) for n, ds in groups.items()}
+
+
+@pytest.fixture(scope="module")
+def stress(tmp_path_factory):
+    return _stress(tmp_path_factory)
+
+
+def test_stress_report_style(stress, tmp_path):
+    from docmaster.drafter import blocks_from_json
+    prof = stress["최정리"]
+    d = prof.representative
+    roles = [p.role for p in d.paragraphs]
+    assert roles[0] == "table" and "unit" in roles and d.title_style["in_table"]
+    assert [lv["label"] for lv in d.levels] == ["□", "ㅇ", "-"] and d.body["align"] == "JUSTIFY"
+    lines = texts(render(prof, blocks_from_json({"title": "새 계획", "meta": "2026. 12. 3.  팀", "blocks": [
+        {"kind": "item", "level": 1, "text": "목표", "rows": []},
+        {"kind": "table", "level": 1, "text": "(단위: 건)", "rows": [["구분", "값"], ["가", "1건"], ["나", "2건"]]}]})), tmp_path)
+    with zipfile.ZipFile(tmp_path / "out.hwpx") as z:
+        sec = z.read("Contents/section0.xml").decode()
+    assert "담당" in sec and "원장" in sec                      # 첫 문단 결재란 보존
+    assert sec.count("<hp:tbl ") == 3                           # 결재란 + 제목 상자 + 새 표
+    assert "(단위: 건)" in lines and "새 계획" in sec
+
+
+def test_stress_official_letter(stress, tmp_path):
+    from docmaster.composer import frame_blocks
+    from docmaster.drafter import blocks_from_json
+    prof = stress["정공문"]
+    d = prof.representative
+    assert [lv["label"] for lv in d.levels] == ["1.", "가.", "1)", "가)"]
+    roles = [p.role for p in d.paragraphs]
+    assert "org" in roles and roles.count("label") >= 3 and roles[-1] == "sign"
+    assert d.title == "2027년 기술이전 설명회 참가 안내"
+    blocks = frame_blocks(d, blocks_from_json({"title": "새 공문 제목", "meta": "", "blocks": [
+        {"kind": "item", "level": 1, "text": "안내 드립니다.", "rows": []},
+        {"kind": "table", "level": 1, "text": "", "rows": [["구분", "기한"], ["신청서", "4. 10."]]}]}))
+    lines = texts(render(prof, blocks), tmp_path)
+    assert lines[0].replace(" ", "") == "가상농업진흥원"
+    assert any(l.startswith("수신") and "[수신처]" in l for l in lines)
+    assert any(l.startswith("제목") and l.endswith("새 공문 제목") for l in lines)
+    assert lines[-1] == "가상농업진흥원장" and not any("|" in l for l in lines)   # 표는 다른 문서 표를 본떠 표로
+    with zipfile.ZipFile(tmp_path / "out.hwpx") as z:
+        assert "<hp:tbl " in z.read("Contents/section0.xml").decode()
+
+
+def test_stress_meeting_minutes(stress, tmp_path):
+    prof = stress["한회의"]
+    d = prof.representative
+    assert d.section == "Contents/section1.xml"                       # 표지 구역 건너뜀
+    assert [lv["label"] for lv in d.levels] == ["자동번호1", "자동번호2"]
+    assert d.writing["gaejosik_ratio"] < 0.3                          # 서술식
+    assert any(p.table and p.table["label_col"] for p in d.paragraphs)
+    texts(render(prof, make_blocks(prof, "template")), tmp_path)
+    with zipfile.ZipFile(tmp_path / "out.hwpx") as z:
+        sec = z.read("Contents/section0.xml").decode()
+    import re
+    assert {"일시", "장소", "참석"} <= set(re.findall(r"<hp:t>([^<]*)</hp:t>", sec))   # 항목 라벨은 남는다
+    w = [int(x) for x in re.findall(r'<hp:cellSz width="(\d+)"', sec)[:2]]
+    assert w[1] > w[0] * 3                                            # 원본 1:4 비율 유지
+
+
+def test_basic_table_when_no_table_in_docs(tmp_path):
+    from docmaster.drafter import blocks_from_json
+    d = analyze_document(sorted(SAMPLES.glob("김보고_직무발명*.hwpx"))[0])
+    assert not any(p.role == "table" for p in d.paragraphs)
+    prof = EmployeeProfile.build("김보고", [d])
+    lines = texts(render(prof, blocks_from_json({"title": "표", "meta": "", "blocks": [
+        {"kind": "table", "level": 1, "text": "", "rows": [["구분", "값"], ["가", "1건"], ["합계", "1건"]]}]})), tmp_path)
+    with zipfile.ZipFile(tmp_path / "out.hwpx") as z:
+        sec = z.read("Contents/section0.xml").decode()
+    assert 'rowCnt="3"' in sec and "|" not in "".join(lines)
