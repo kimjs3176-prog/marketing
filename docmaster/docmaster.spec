@@ -2,7 +2,7 @@
 # 결과: dist/문서의달인/문서의달인.exe (화면) + 문서의달인-cli.exe (명령줄)
 from PyInstaller.utils.hooks import collect_data_files
 
-datas = [("samples/*.hwpx", "samples")] + collect_data_files("hwpx")
+datas = [("samples/*.hwpx", "samples"), ("assets/fonts/*", "assets/fonts")] + collect_data_files("hwpx")
 excludes = ["tkinter", "PySide6.QtWebEngineCore", "PySide6.QtWebEngineWidgets", "PySide6.Qt3DCore",
             "PySide6.QtQuick", "PySide6.QtQml", "PySide6.QtMultimedia", "PySide6.QtCharts",
             "PySide6.QtDataVisualization", "PySide6.QtPdf", "PySide6.QtNetwork", "matplotlib", "numpy"]
