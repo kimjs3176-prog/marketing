@@ -597,3 +597,81 @@ def test_style_brief_uses_all_documents():
     brief = style_brief(prof)
     assert "[자주 쓰는 표현]" in brief and "수요기업" in brief
     assert "[자주 쓰는 표현]" not in style_brief(prof, include_examples=False)   # 예시 보내기 끄면 문서 글은 안 감
+
+
+# ---------------------------------------------------------------- 공문서 표기 점검 · 저장 전 고치기
+def test_lint_rules_and_fixes():
+    from docmaster.composer import Block
+    from docmaster.lint import apply_fixes, lint_blocks
+    cases = {
+        "설명회는 2027.3.5 오후 2시 30분에 개최함": "설명회는 2027. 3. 5. 14:30에 개최함",
+        "기한: 2025년 1월 6일 13 : 20까지": "기한: 2025. 1. 6. 13:20까지",
+        "일시: 2025. 1. 6(월). 9:00-12:00": "일시: 2025. 1. 6.(월) 09:00-12:00",
+        "예산 345천원 및 12000원 집행": "예산 345,000원 및 12,000원 집행",
+        "MOU 체결": "업무 협약(MOU) 체결",
+        "13:00시 시작": "13:00 시작",
+        "붙임: 신청서 1부.": "붙임  신청서 1부.",
+    }
+    blocks = [Block("item", k, 2) for k in cases]
+    fixed, n = apply_fixes(blocks, lint_blocks(blocks))
+    assert [b.text for b in fixed] == list(cases.values()) and n >= 10
+    ok = [Block("item", "2026. 9. 9.(수) 14:00, 서울성암아트홀"), Block("item", "총 4억 2천만 원, 2,000원"),
+          Block("item", "11/20 완료 목표"), Block("table", rows=[["일시", "2026. 3. 5."]])]
+    assert lint_blocks(ok) == []                                   # 바른 표기는 잡지 않는다
+    tb = [Block("table", rows=[["금액", "5000원"]])]
+    assert apply_fixes(tb, lint_blocks(tb))[0][0].rows == [["금액", "5,000원"]]
+    letter = [Block("org"), Block("label", "[수신처]", name="수신"), Block("item", "안내합니다.", 1),
+              Block("label", "참가 신청서 1부.", name="붙임")]
+    iss = lint_blocks(letter)
+    assert [i.rule for i in iss] == ["끝 표시"] and apply_fixes(letter, iss)[0][3].text.endswith("1부.  끝.")
+    assert [i.rule for i in lint_blocks([Block("item", "기술이전 활성화를 위해 노력합니다.", 2)], 0.9)] == ["문체"]
+    assert [i.rule for i in lint_blocks([Block("item", "기술이전 활성화를 위해 노력함", 2)], 0.1)] == ["문체"]
+    assert [i.rule for i in lint_blocks([Block("item", "(괄호가 열리기만 함", 2)])] == ["괄호"]
+
+
+def test_edit_rows_roundtrip_and_sections():
+    from docmaster.composer import Block
+    from docmaster.editmodel import Row, block_to_row, row_to_block, section_range
+    blocks = [Block("title", "제목"), Block("item", "배경", 1), Block("item", "**핵심** 내용", 2),
+              Block("table", "(단위: 건)", rows=[["구분", "값"], ["가", "1건"]]),
+              Block("figure", "체계도", size=(30000, 17000)), Block("item", "계획", 1, page_break=True),
+              Block("item", "세부", 2), Block("label", "[붙임 문서명] 1부.  끝.", name="붙임"), Block("sign")]
+    back = [row_to_block(block_to_row(b)) for b in blocks]
+    assert [(b.kind, b.text, b.level, b.rows, b.page_break, b.name, b.size) for b in back] == \
+           [(b.kind, b.text, b.level, b.rows, b.page_break, b.name, b.size) for b in blocks]
+    edited = row_to_block(Row("table", 1, "구분 | 값\n가 | 1건\n나 | 2건", False, blocks[3]))
+    assert edited.rows[-1] == ["나", "2건"] and edited.text == "(단위: 건)"
+    assert section_range(blocks, 2) == (1, 5) and section_range(blocks, 6) == (5, 7)   # 붙임·발신명의는 장 밖
+    assert section_range(blocks, 0) == (0, 1)
+
+
+def test_rewrite_part_with_mock_api():
+    from docmaster.composer import Block
+    from docmaster.drafter import rewrite_part
+    prof = profiles()["김보고"]
+    new = {"title": "계획", "meta": "", "blocks": [{"kind": "item", "level": 1, "text": "추진 배경", "rows": []},
+                                                   {"kind": "item", "level": 2, "text": "새로 쓴 핵심 내용", "rows": []}]}
+    sent = []
+
+    def handler(request):
+        sent.append(json.loads(request.content)["messages"][0]["content"])
+        text = json.dumps(new, ensure_ascii=False)
+        ev = [("message_start", {"type": "message_start", "message": {"id": "m", "type": "message", "role": "assistant",
+               "model": "claude-opus-5-5", "content": [], "stop_reason": None, "stop_sequence": None,
+               "usage": {"input_tokens": 1, "output_tokens": 1}}}),
+              ("content_block_start", {"type": "content_block_start", "index": 0, "content_block": {"type": "text", "text": ""}}),
+              ("content_block_delta", {"type": "content_block_delta", "index": 0, "delta": {"type": "text_delta", "text": text}}),
+              ("content_block_stop", {"type": "content_block_stop", "index": 0}),
+              ("message_delta", {"type": "message_delta", "delta": {"stop_reason": "end_turn", "stop_sequence": None},
+                                 "usage": {"output_tokens": 5}}),
+              ("message_stop", {"type": "message_stop"})]
+        return httpx.Response(200, headers={"content-type": "text/event-stream"},
+                              content="".join(f"event: {e}\ndata: {json.dumps(d, ensure_ascii=False)}\n\n" for e, d in ev).encode())
+
+    client = anthropic.Anthropic(api_key="k", base_url="https://api.anthropic.com",
+                                 http_client=httpx.Client(transport=httpx.MockTransport(handler)))
+    blocks = [Block("title", "계획"), Block("item", "추진 배경", 1), Block("item", "옛 내용", 2),
+              Block("item", "향후 계획", 1, page_break=True)]
+    out = rewrite_part(prof, blocks, 1, 3, "더 짧게", client=client)
+    assert [b.text for b in out] == ["추진 배경", "새로 쓴 핵심 내용"]
+    assert "[2]~[3]" in sent[0] and "더 짧게" in sent[0] and "[3] (항목 2수준) 옛 내용" in sent[0]

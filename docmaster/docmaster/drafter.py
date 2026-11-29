@@ -197,3 +197,23 @@ def offline_draft(profile: EmployeeProfile, topic: str, dept: str = "") -> list[
         if b.kind == "meta":
             b.text = f"{today.year}. {today.month}. {today.day}." + (f"  {dept.strip()}" if dept.strip() else "")
     return blocks
+
+
+
+def rewrite_part(profile: EmployeeProfile, blocks: list[Block], start: int, end: int, instruction: str,
+                 api_key: str | None = None, model: str = DEFAULT_MODEL, include_examples: bool = True,
+                 client=None) -> list[Block]:
+    """초안 중 [start, end) 부분만 그 직원 문체로 다시 쓴 블록들 (제목·작성 정보는 돌려주지 않는다)."""
+    from .editmodel import blocks_as_text
+    part = blocks[start:end]
+    request = ("<현재_초안>\n" + blocks_as_text(blocks) + "\n</현재_초안>\n"
+               f"위 초안의 [{start + 1}]~[{end}] 부분만 다시 쓰세요. 다른 부분과 이어지게 쓰고, "
+               "blocks 에는 다시 쓴 부분만 넣으세요 (첫 블록은 원래처럼 대제목으로 시작). "
+               f"title 에는 원래 제목을 그대로 쓰세요.\n<고쳐쓰기_요청>{instruction.strip() or '더 간결하고 명확하게'}</고쳐쓰기_요청>")
+    title = next((b.text for b in blocks if b.kind == "title"), "")
+    new = draft_with_claude(profile, title, request, "1쪽", "", api_key=api_key, model=model,
+                            include_examples=include_examples, client=client)
+    out = [b for b in new if b.kind not in ("title", "meta")]
+    if part and part[0].page_break and out:
+        out[0].page_break = True
+    return out or part

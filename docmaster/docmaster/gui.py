@@ -13,6 +13,7 @@ from pathlib import Path
 
 from PySide6.QtCore import QPoint, QRect, QSize, Qt, QThread, QTimer, QUrl, Signal
 from PySide6.QtGui import QColor, QDesktopServices, QFont, QFontDatabase, QIcon, QPainter, QPixmap
+from PySide6.QtWidgets import (QAbstractItemView, QHeaderView, QStyledItemDelegate, QTableWidget, QTableWidgetItem)
 from PySide6.QtWidgets import (QApplication, QButtonGroup, QCheckBox, QComboBox, QDialog, QFileDialog, QFrame,
                                QGridLayout, QHBoxLayout, QInputDialog, QLabel, QLayout, QLineEdit, QListWidget,
                                QListWidgetItem, QMainWindow, QMenu, QMessageBox, QPlainTextEdit, QPushButton,
@@ -22,8 +23,10 @@ from . import __version__
 from .analyzer import ALIGN_KO, line_label
 from .drafter import DEFAULT_MODEL, LENGTHS
 from .report import blocks_html
+from .editmodel import EDITABLE_KINDS, KIND_LABELS, LABEL_KIND, Row, block_to_row, row_to_block, section_range
 from .facts import missing_facts
-from .service import make_blocks, measure_pages, render, verify
+from .lint import apply_fixes, lint_blocks
+from .service import make_blocks, measure_pages, pick_base, render, verify
 from .store import APP_NAME, Library, resource_path
 
 MODELS = ["claude-opus-5-5", "claude-sonnet-5-5", "claude-haiku-5-5"]
@@ -81,6 +84,7 @@ QPushButton#primary:hover {{ background: {BLUE_DARK}; }}
 QPushButton#primary:disabled {{ background: #C9E2FF; color: #FFFFFF; }}
 QPushButton#soft {{ background: {BLUE_SOFT}; color: {BLUE_DARK}; }}
 QPushButton#soft:hover {{ background: #D5E8FF; }}
+QPushButton#soft:disabled {{ background: {BG}; color: #B0B8C1; }}
 QPushButton#text {{ background: transparent; color: {SUB}; padding: 6px 8px; font-weight: 500; }}
 QPushButton#text:hover {{ color: {TEXT}; background: transparent; }}
 QPushButton#danger {{ background: transparent; color: {RED}; padding: 6px 8px; font-weight: 500; }}
@@ -254,6 +258,25 @@ class OptionCard(QFrame):
 
     def mousePressEvent(self, e):
         self.clicked.emit()
+
+
+class MultiLineDelegate(QStyledItemDelegate):
+    """내용 칸: 여러 줄 편집 (표는 한 줄에 한 행, 칸은 ' | ' 로 나눔)."""
+
+    def createEditor(self, parent, option, index):
+        ed = QPlainTextEdit(parent)
+        ed.setStyleSheet("QPlainTextEdit { border: 2px solid #3182F6; border-radius: 6px; padding: 4px; }")
+        return ed
+
+    def setEditorData(self, editor, index):
+        editor.setPlainText(index.data() or "")
+
+    def setModelData(self, editor, model, index):
+        model.setData(index, editor.toPlainText())
+
+    def updateEditorGeometry(self, editor, option, index):
+        r = option.rect
+        editor.setGeometry(r.x(), r.y(), r.width(), max(r.height(), 90))
 
 
 class Worker(QThread):
@@ -794,10 +817,302 @@ class MainWindow(QMainWindow):
         self.preview.document().setDocumentMargin(16)
         pl.addWidget(self.preview, 1)
 
-        outer.addWidget(left, 5)
+        self.make_stack = QStackedWidget()
+        self.make_stack.addWidget(left)
+        self.make_stack.addWidget(self._build_editor())
+        outer.addWidget(self.make_stack, 5)
         outer.addWidget(prev, 6)
         self._set_mode(False)
         return w
+
+    # ------------------------------------------------------------ 검토·수정 화면
+    def _build_editor(self):
+        w = QWidget()
+        w.setObjectName("main")
+        lay = QVBoxLayout(w)
+        lay.setContentsMargins(0, 0, 0, 0)
+        lay.setSpacing(10)
+        self.ed_title = label("초안을 확인하고 고쳐 주세요", "h2")
+        lay.addWidget(self.ed_title)
+        self.ed_info = label("", "sub", wrap=True)
+        lay.addWidget(self.ed_info)
+
+        box, bl = card(margins=(12, 12, 12, 12), spacing=8)
+        self.ed_table = QTableWidget(0, 4)
+        self.ed_table.setHorizontalHeaderLabels(["종류", "수준", "내용", "새 쪽"])
+        hh = self.ed_table.horizontalHeader()
+        hh.setSectionResizeMode(0, QHeaderView.ResizeToContents)
+        hh.setSectionResizeMode(1, QHeaderView.ResizeToContents)
+        hh.setSectionResizeMode(2, QHeaderView.Stretch)
+        hh.setSectionResizeMode(3, QHeaderView.ResizeToContents)
+        self.ed_table.verticalHeader().setVisible(False)
+        self.ed_table.setWordWrap(True)
+        self.ed_table.setSelectionBehavior(QAbstractItemView.SelectRows)
+        self.ed_table.setSelectionMode(QAbstractItemView.SingleSelection)
+        self.ed_table.setItemDelegateForColumn(2, MultiLineDelegate(self.ed_table))
+        self.ed_table.setStyleSheet(f"QTableWidget {{ border: none; gridline-color: {LINE}; }}"
+                                    f"QHeaderView::section {{ background: {BG}; border: none; padding: 6px; "
+                                    f"font-weight: 600; color: {SUB}; }}")
+        self.ed_table.itemChanged.connect(lambda *_: self._schedule_refresh())
+        bl.addWidget(self.ed_table, 1)
+        row = QHBoxLayout()
+        for text, slot in [("위로", lambda: self._move_row(-1)), ("아래로", lambda: self._move_row(1)),
+                           ("본문 추가", self._add_row), ("삭제", self._del_row)]:
+            b = QPushButton(text)
+            b.clicked.connect(slot)
+            row.addWidget(b)
+        row.addStretch(1)
+        bl.addLayout(row)
+        lay.addWidget(box, 1)
+
+        lint_box, ll = card(margins=(16, 12, 16, 12), spacing=6)
+        head = QHBoxLayout()
+        self.lint_title = label("표기 점검", "cardTitle")
+        head.addWidget(self.lint_title)
+        head.addStretch(1)
+        self.lint_fix_btn = QPushButton("표기 자동 고치기")
+        self.lint_fix_btn.setObjectName("soft")
+        self.lint_fix_btn.clicked.connect(self._fix_lint)
+        head.addWidget(self.lint_fix_btn)
+        ll.addLayout(head)
+        self.lint_list = QListWidget()
+        self.lint_list.setMaximumHeight(110)
+        self.lint_list.setStyleSheet("QListWidget::item { padding: 4px 6px; }")
+        self.lint_list.itemClicked.connect(lambda it: self.ed_table.selectRow(it.data(Qt.UserRole)))
+        ll.addWidget(self.lint_list)
+        lay.addWidget(lint_box)
+
+        ai_row = QHBoxLayout()
+        self.ai_instr = QLineEdit()
+        self.ai_instr.setPlaceholderText("선택한 장을 어떻게 고칠까요? 예: 더 짧게, 수치 중심으로")
+        self.ai_btn = QPushButton("선택한 장 AI로 다시 쓰기")
+        self.ai_btn.setObjectName("soft")
+        self.ai_btn.clicked.connect(self._rewrite_section)
+        ai_row.addWidget(self.ai_instr, 1)
+        ai_row.addWidget(self.ai_btn)
+        lay.addLayout(ai_row)
+
+        bottom = QHBoxLayout()
+        back = QPushButton("← 처음으로")
+        back.clicked.connect(lambda: self.make_stack.setCurrentIndex(0))
+        self.save_btn = QPushButton("한글 문서로 저장")
+        self.save_btn.setObjectName("primary")
+        self.save_btn.clicked.connect(self._save_edited)
+        bottom.addWidget(back)
+        bottom.addWidget(self.save_btn, 1)
+        lay.addLayout(bottom)
+
+        self.ed_saved = label("", "sub", wrap=True)
+        self.ed_saved.hide()
+        lay.addWidget(self.ed_saved)
+        self._refresh_timer = QTimer(self)
+        self._refresh_timer.setSingleShot(True)
+        self._refresh_timer.timeout.connect(self._refresh_editor)
+        self.edit_ctx: dict = {}
+        return w
+
+    def _open_editor(self, prof, topic, blocks, missing, pages, base, kind, can_ai):
+        self.edit_ctx = dict(prof=prof, topic=topic, base=base, kind=kind)
+        self.ed_title.setText(f"{kind}을 확인하고 고쳐 주세요")
+        info = f"예상 분량 약 {pages:.1f}쪽 · 고친 내용은 오른쪽 미리보기에 바로 반영돼요."
+        if missing:
+            info += "\n⚠ 요청 자료 중 초안에 없는 내용: " + ", ".join(missing)
+        self.ed_info.setText(info)
+        self.ai_btn.setEnabled(can_ai)
+        self.ai_instr.setEnabled(can_ai)
+        if not can_ai:
+            self.ai_instr.setPlaceholderText("AI로 다시 쓰기는 설정에 Claude API 키가 있을 때 쓸 수 있어요")
+        self.ed_saved.hide()
+        self._load_rows([block_to_row(b) for b in blocks])
+        self.make_stack.setCurrentIndex(1)
+
+    def _load_rows(self, rows: list[Row], select: int | None = None):
+        t = self.ed_table
+        t.blockSignals(True)
+        t.setRowCount(0)
+        self._rows_meta: list[Row] = []
+        for r in rows:
+            self._append_row(r)
+        t.blockSignals(False)
+        t.resizeRowsToContents()
+        if select is not None and 0 <= select < t.rowCount():
+            t.selectRow(select)
+        self._refresh_editor()
+
+    def _append_row(self, r: Row, at: int | None = None):
+        t = self.ed_table
+        i = t.rowCount() if at is None else at
+        t.insertRow(i)
+        self._rows_meta.insert(i, r)
+        if r.kind in EDITABLE_KINDS:
+            kind = QComboBox()
+            kind.addItems([KIND_LABELS[k] for k in EDITABLE_KINDS])
+            kind.setCurrentText(KIND_LABELS[r.kind])
+            kind.currentTextChanged.connect(lambda *_: self._schedule_refresh())
+            t.setCellWidget(i, 0, kind)
+        else:
+            it = QTableWidgetItem(KIND_LABELS.get(r.kind, r.kind) + (f" · {r.block.name}" if r.block and r.block.name else ""))
+            it.setFlags(Qt.ItemIsEnabled)
+            t.setItem(i, 0, it)
+        lvl = QComboBox()
+        lvl.addItems(["1", "2", "3", "4"])
+        lvl.setCurrentText(str(r.level))
+        lvl.setEnabled(r.kind == "item")
+        lvl.currentTextChanged.connect(lambda *_: self._schedule_refresh())
+        t.setCellWidget(i, 1, lvl)
+        text = QTableWidgetItem(r.text)
+        if r.kind in ("org", "sign", "empty"):
+            text.setFlags(Qt.ItemIsEnabled)
+        t.setItem(i, 2, text)
+        pb = QTableWidgetItem()
+        pb.setFlags(Qt.ItemIsEnabled | Qt.ItemIsUserCheckable)
+        pb.setCheckState(Qt.Checked if r.page_break else Qt.Unchecked)
+        t.setItem(i, 3, pb)
+
+    def _rows(self) -> list[Row]:
+        t = self.ed_table
+        out = []
+        for i in range(t.rowCount()):
+            meta = self._rows_meta[i]
+            w = t.cellWidget(i, 0)
+            kind = LABEL_KIND.get(w.currentText(), meta.kind) if isinstance(w, QComboBox) else meta.kind
+            lvl = int(t.cellWidget(i, 1).currentText())
+            t.cellWidget(i, 1).setEnabled(kind == "item")
+            text = t.item(i, 2).text() if t.item(i, 2) else ""
+            pb = t.item(i, 3).checkState() == Qt.Checked if t.item(i, 3) else False
+            out.append(Row(kind, lvl, text, pb, meta.block))
+        return out
+
+    def _editor_blocks(self):
+        return [row_to_block(r) for r in self._rows()]
+
+    def _schedule_refresh(self):
+        self._refresh_timer.start(250)
+
+    def _refresh_editor(self):
+        if not self.edit_ctx:
+            return
+        prof = self.edit_ctx["prof"]
+        blocks = self._editor_blocks()
+        self.preview.setHtml(blocks_html(blocks, prof))
+        issues = lint_blocks(blocks, prof.summary["writing"]["gaejosik_ratio"])
+        self._issues = issues
+        self.lint_list.clear()
+        for iss in issues:
+            fix = f" → {iss.fix.strip()}" if iss.fix and iss.found else ""
+            found = f" '{iss.found}'" if iss.found else ""
+            it = QListWidgetItem(f"{iss.block + 1}행 · {iss.rule}{found}{fix} — {iss.message}")
+            it.setData(Qt.UserRole, iss.block)
+            it.setToolTip(it.text())
+            self.lint_list.addItem(it)
+        fixable = sum(1 for i in issues if i.fix)
+        self.lint_title.setText(f"표기 점검 {len(issues)}건" if issues else "표기 점검 — 문제 없어요")
+        self.lint_fix_btn.setEnabled(fixable > 0)
+        self.lint_fix_btn.setText(f"표기 자동 고치기 ({fixable})" if fixable else "표기 자동 고치기")
+
+    def _fix_lint(self):
+        blocks = self._editor_blocks()
+        fixed, n = apply_fixes(blocks, [i for i in getattr(self, "_issues", []) if i.fix])
+        metas = self._rows_meta
+        rows = [block_to_row(b) for b in fixed]
+        for r, m in zip(rows, metas):
+            r.block = m.block if m.block and r.kind == m.kind else r.block
+        self._load_rows(rows)
+        self.toast(f"표기 {n}곳을 고쳤어요")
+
+    def _move_row(self, d: int):
+        i = self.ed_table.currentRow()
+        rows = self._rows()
+        j = i + d
+        if i < 0 or not 0 <= j < len(rows):
+            return
+        rows[i], rows[j] = rows[j], rows[i]
+        self._load_rows(rows, select=j)
+
+    def _add_row(self):
+        i = self.ed_table.currentRow()
+        rows = self._rows()
+        at = (i + 1) if i >= 0 else len(rows)
+        rows.insert(at, Row("body", 1, "[새 문단]"))
+        self._load_rows(rows, select=at)
+
+    def _del_row(self):
+        i = self.ed_table.currentRow()
+        rows = self._rows()
+        if 0 <= i < len(rows):
+            del rows[i]
+            self._load_rows(rows, select=min(i, len(rows) - 1))
+
+    def _rewrite_section(self):
+        from .drafter import rewrite_part
+        i = self.ed_table.currentRow()
+        if i < 0:
+            self.toast("다시 쓸 장의 문단을 하나 골라 주세요")
+            return
+        blocks = self._editor_blocks()
+        start, end = section_range(blocks, i)
+        cfg = self.lib.config()
+        api_key = cfg.get("api_key") or os.environ.get("ANTHROPIC_API_KEY")
+        prof, instr = self.edit_ctx["prof"], self.ai_instr.text()
+
+        def job():
+            return start, end, rewrite_part(prof, blocks, start, end, instr, api_key=api_key,
+                                            model=cfg.get("model", DEFAULT_MODEL),
+                                            include_examples=cfg.get("include_examples", True))
+
+        self.ai_btn.setEnabled(False)
+        self.ai_btn.setText("다시 쓰는 중…")
+        self.worker = Worker(job)
+        self.worker.done.connect(self._rewritten)
+        self.worker.failed.connect(self._rewrite_failed)
+        self.worker.start()
+
+    def _rewritten(self, res):
+        start, end, new = res
+        rows = self._rows()
+        rows[start:end] = [block_to_row(b) for b in new]
+        self.ai_btn.setEnabled(True)
+        self.ai_btn.setText("선택한 장 AI로 다시 쓰기")
+        self._load_rows(rows, select=start)
+        self.toast(f"{end - start}개 문단을 {len(new)}개로 다시 썼어요")
+
+    def _rewrite_failed(self, msg):
+        self.ai_btn.setEnabled(True)
+        self.ai_btn.setText("선택한 장 AI로 다시 쓰기")
+        QMessageBox.warning(self, "다시 쓰지 못했어요", msg)
+
+    def _save_edited(self):
+        ctx = self.edit_ctx
+        prof, base, kind, topic = ctx["prof"], ctx["base"], ctx["kind"], ctx["topic"]
+        blocks = self._editor_blocks()
+        base = base or pick_base(prof, blocks)
+        data = render(prof, blocks, base)
+        issues = verify(data)
+        if issues:
+            QMessageBox.warning(self, "확인이 필요해요", "만든 문서에서 문제가 발견됐어요. '서식을 가져올 문서'를 바꿔 보세요.\n\n"
+                                + "\n".join(issues[:10]))
+        pages = measure_pages(prof, blocks, data, base)
+        stem = re.sub(r'[\\/:*?"<>|]+', "_", topic) if topic else f"{display_name(prof.name)}_{kind}"
+        default_dir = Path(self.lib.config().get("save_dir") or (Path.home() / "Documents"))
+        if not default_dir.exists():
+            default_dir = Path.home()
+        path, _ = QFileDialog.getSaveFileName(self, f"{kind} 저장", str(default_dir / f"{stem}.hwpx"),
+                                              "한글 문서 (*.hwpx)")
+        if not path:
+            self.toast("저장하지 않았어요")
+            return
+        if not path.lower().endswith(".hwpx"):
+            path += ".hwpx"
+        Path(path).write_bytes(data)
+        self.lib.set_config(save_dir=str(Path(path).parent))
+        self.last_saved = Path(path)
+        self.ed_saved.setText(f"저장했어요 · 예상 분량 약 {pages:.1f}쪽\n{path}")
+        self.ed_saved.show()
+        self.result_label.setText(f"{kind}을 저장했어요 · 예상 분량 약 {pages:.1f}쪽")
+        self.result_path.setText(path)
+        self.result_card.show()
+        self.toast(f"{kind}을 저장했어요 — 한글에서 열어 보세요")
+        QDesktopServices.openUrl(QUrl.fromLocalFile(path)) if self.lib.config().get("open_after_save") else None
 
     def _set_mode(self, draft: bool) -> None:
         self.mode_template.setChecked(not draft)
@@ -1028,29 +1343,12 @@ class MainWindow(QMainWindow):
         if issues:
             QMessageBox.warning(self, "확인이 필요해요", "만든 문서에서 문제가 발견됐어요. '서식을 가져올 문서'를 바꿔 보세요.\n\n"
                                 + "\n".join(issues[:10]))
-        self.preview.setHtml(blocks_html(blocks, prof))
         kind = "초안" if self.mode_draft.isChecked() else "템플릿"
-        stem = re.sub(r'[\\/:*?"<>|]+', "_", topic) if topic else f"{display_name(prof.name)}_{kind}"
-        default_dir = Path(self.lib.config().get("save_dir") or (Path.home() / "Documents"))
-        if not default_dir.exists():
-            default_dir = Path.home()
-        path, _ = QFileDialog.getSaveFileName(self, f"{kind} 저장", str(default_dir / f"{stem}.hwpx"),
-                                              "한글 문서 (*.hwpx)")
-        if not path:
-            self.toast("저장하지 않았어요")
-            return
-        if not path.lower().endswith(".hwpx"):
-            path += ".hwpx"
-        Path(path).write_bytes(data)
-        self.lib.set_config(save_dir=str(Path(path).parent))
-        self.last_saved = Path(path)
-        self.result_label.setText(f"{kind}을 저장했어요 · 예상 분량 약 {pages:.1f}쪽")
-        note = ""
-        if missing:
-            note = ("\n\n⚠ 요청 자료 중 초안에 없는 내용 — 직접 확인해 주세요: " + ", ".join(missing))
-        self.result_path.setText(path + note)
-        self.result_card.show()
-        self.toast(f"{kind}을 저장했어요")
+        cfg = self.lib.config()
+        can_ai = bool(cfg.get("api_key") or os.environ.get("ANTHROPIC_API_KEY"))
+        base_path = self.base_doc.currentData()
+        base = self.lib.doc_profile(Path(base_path)) if base_path else None
+        self._open_editor(prof, topic, blocks, missing, pages, base, kind, can_ai)
 
     def _failed(self, msg):
         self._reset_make_btn()

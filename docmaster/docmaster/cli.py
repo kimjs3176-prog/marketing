@@ -49,6 +49,7 @@ def main(argv: list[str] | None = None) -> int:
     t.add_argument("-t", "--title", default="")
     t.add_argument("--no-headings", action="store_true", help="대제목 문구도 자리표시로 바꿈")
     t.add_argument("-o", "--out", required=True)
+    t.add_argument("--fix", action="store_true", help="공문서 표기 규칙 문제를 자동으로 고침")
 
     d = sub.add_parser("draft", help="주제로 초안 작성 (Claude API, ANTHROPIC_API_KEY 필요)")
     d.add_argument("files", nargs="+")
@@ -61,6 +62,7 @@ def main(argv: list[str] | None = None) -> int:
     d.add_argument("--no-examples", action="store_true", help="예시 문장을 API에 보내지 않음")
     d.add_argument("--offline", action="store_true", help="API 없이 뼈대 초안만")
     d.add_argument("-o", "--out", required=True)
+    d.add_argument("--fix", action="store_true", help="공문서 표기 규칙 문제를 자동으로 고침")
 
     args = ap.parse_args(argv)
     prof = _profile(args)
@@ -89,6 +91,15 @@ def main(argv: list[str] | None = None) -> int:
         from .facts import missing_facts
         for fact in missing_facts(req, blocks):
             print(f"확인 필요: 요청 자료의 '{fact}' 가 초안에 없습니다.", file=sys.stderr)
+    from .lint import apply_fixes, lint_blocks
+    issues = lint_blocks(blocks, prof.summary["writing"]["gaejosik_ratio"])
+    if args.fix and issues:
+        blocks, n = apply_fixes(blocks, issues)
+        print(f"표기 {n}곳을 고쳤습니다.")
+        issues = lint_blocks(blocks, prof.summary["writing"]["gaejosik_ratio"])
+    for iss in issues:
+        fix = f" → {iss.fix.strip()}" if iss.fix and iss.found else ""
+        print(f"표기 점검: {iss.where()} {iss.rule} '{iss.found}'{fix} — {iss.message}", file=sys.stderr)
     data = render(prof, blocks)
     for issue in verify(data):
         print(f"검증 경고: {issue}", file=sys.stderr)
