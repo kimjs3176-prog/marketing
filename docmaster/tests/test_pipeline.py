@@ -4,6 +4,7 @@
 """
 from __future__ import annotations
 
+import io
 import json
 import zipfile
 from pathlib import Path
@@ -34,9 +35,10 @@ def texts(data: bytes, tmp_path: Path) -> list[str]:
     out = tmp_path / "out.hwpx"
     out.write_bytes(data)
     report = validate_editor_open_safety(str(out))
-    assert report.reopen_ok, report
-    assert not report.validate_package.issues, report.validate_package.issues
-    assert not report.validate_document.issues, report.validate_document.issues
+    assert report.ok and report.reopen_ok, report
+    errors = [i for i in (*report.validate_package.issues, *report.validate_document.issues)
+              if (getattr(i, "level", None) or getattr(i, "severity", "error")) != "warning"]          # 원본에서 물려받은 경고는 허용
+    assert not errors, errors
     assert not report.blocking_package_errors
     with zipfile.ZipFile(out) as z:
         first = z.infolist()[0]
@@ -178,3 +180,74 @@ def test_library(tmp_path):
 def test_block_from_dict():
     b = Block.from_dict({"kind": "item", "level": 0, "text": "가\n나", "rows": []})
     assert b.level == 1 and b.text == "가 나"
+
+
+# ---------------------------------------------------------------- 실제 한컴 문서에서 찾은 문제의 회귀 테스트
+def test_government_markers_and_title_skip():
+    assert detect_marker(" ㅇ 이번 기념식은")[0] == "ㅇ"          # 공공기관 2수준 기호 (한글 자모)
+    assert detect_marker("ㅇㅇ초등학교") is None                    # 띄어쓰기 없으면 기호 아님
+    assert detect_marker("￭ 국가안전시스템")[0] == "￭"
+    assert detect_marker("-1.5배 감소") is None
+    from docmaster.analyzer import TITLE_SKIP
+    assert TITLE_SKIP.match("2025. 1.") and TITLE_SKIP.match("1") and TITLE_SKIP.match("2026년 3월")
+    assert not TITLE_SKIP.match("2026년 기술이전 추진계획")
+
+
+def _two_section_copy(src: Path, dst: Path) -> None:
+    """앞에 짧은 표지 구역을 붙여 '본문이 section1' 인 문서를 만든다."""
+    import re as _re
+    with zipfile.ZipFile(src) as z:
+        files = {n: z.read(n) for n in z.namelist()}
+    body = files["Contents/section0.xml"]
+    cover = _re.sub(rb"(<hp:t>)[^<]{3,}(</hp:t>)", rb"\1x\2", body)    # 글을 거의 지운 표지
+    files["Contents/section1.xml"] = body
+    files["Contents/section0.xml"] = cover
+    hpf = files["Contents/content.hpf"].decode()
+    hpf = hpf.replace('<opf:item id="section0" href="Contents/section0.xml" media-type="application/xml"/>',
+                      '<opf:item id="section0" href="Contents/section0.xml" media-type="application/xml"/>'
+                      '<opf:item id="section1" href="Contents/section1.xml" media-type="application/xml"/>')
+    hpf = hpf.replace('<opf:itemref idref="section0" linear="yes"/>',
+                      '<opf:itemref idref="section0" linear="yes"/><opf:itemref idref="section1" linear="yes"/>')
+    files["Contents/content.hpf"] = hpf.encode()
+    with zipfile.ZipFile(dst, "w") as z:
+        z.writestr(zipfile.ZipInfo("mimetype"), files.pop("mimetype"), compress_type=zipfile.ZIP_STORED)
+        for n, d in files.items():
+            z.writestr(n, d, compress_type=zipfile.ZIP_DEFLATED)
+
+
+def test_main_section_becomes_section0(tmp_path):
+    src = sorted(SAMPLES.glob("김보고_*.hwpx"))[0]
+    two = tmp_path / "two.hwpx"
+    _two_section_copy(src, two)
+    d = analyze_document(two)
+    assert d.section == "Contents/section1.xml" and [lv["label"] for lv in d.levels] == ["□", "○", "-"]
+    prof = EmployeeProfile.build("김보고", [d])
+    data = render(prof, make_blocks(prof, "template"))
+    texts(data, tmp_path)                                   # python-hwpx 검증 통과
+    with zipfile.ZipFile(tmp_path / "out.hwpx") as z:
+        names = z.namelist()
+        hpf = z.read("Contents/content.hpf").decode()
+    assert "Contents/section0.xml" in names and "Contents/section1.xml" not in names
+    assert 'id="section0" href="Contents/section0.xml"' in hpf and 'idref="section0"' in hpf
+
+
+def test_preview_text_follows_body(tmp_path):
+    prof = profiles()["박간결"]
+    with zipfile.ZipFile(io.BytesIO(render(prof, make_blocks(prof, "template", topic="표로 시작하지 않는 문서")))) as z:
+        prv = z.read("Preview/PrvText.txt").decode()
+        sec = z.read("Contents/section0.xml").decode()
+    assert prv.startswith("표로 시작하지 않는 문서") and "이슈" in prv     # 표 머리행 글도 미리보기에 들어간다
+    assert "linesegarray" not in sec
+
+
+REAL = Path.home() / ".claude" / "skills" / "hwpx" / "assets"
+
+
+@pytest.mark.skipif(not list(REAL.glob("*.hwpx")) if REAL.exists() else True,
+                    reason="실제 한컴 문서 표본(hwpx 스킬 assets)이 없음")
+@pytest.mark.parametrize("path", sorted(REAL.glob("*.hwpx")) if REAL.exists() else [], ids=lambda p: p.stem)
+def test_real_hancom_documents(path, tmp_path):
+    d = analyze_document(path)
+    prof = EmployeeProfile.build("real", [d])
+    texts(render(prof, make_blocks(prof, "template")), tmp_path)
+    texts(render(prof, offline_draft(prof, "시험 문서")), tmp_path)

@@ -19,7 +19,7 @@ from PySide6.QtWidgets import (QApplication, QButtonGroup, QCheckBox, QComboBox,
                                QScrollArea, QStackedWidget, QTextBrowser, QVBoxLayout, QWidget)
 
 from . import __version__
-from .analyzer import ALIGN_KO
+from .analyzer import ALIGN_KO, line_label
 from .drafter import DEFAULT_MODEL, LENGTHS
 from .report import blocks_html
 from .service import make_blocks, render, verify
@@ -556,7 +556,7 @@ class MainWindow(QMainWindow):
         style = "개조식" if w["gaejosik_ratio"] >= 0.7 else ("서술식" if w["gaejosik_ratio"] <= 0.3 else "개조식 + 서술식")
         stats = [("본문 글꼴", body["font"] or "-", *agree("font")),
                  ("글자 크기", f'{body["size"]:g}pt', *agree("size")),
-                 ("줄 간격", f'{body["line"]}%', *agree("line")),
+                 ("줄 간격", line_label(body["line"], body.get("line_type")), *agree("line")),
                  ("문체", style, f'문단 평균 {w["avg_len"]}자', True)]
         for i, (t, v, foot, ok) in enumerate(stats):
             grid.addWidget(self._stat(t, v, foot, ok), 0, i)

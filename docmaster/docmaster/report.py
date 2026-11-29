@@ -3,7 +3,7 @@ from __future__ import annotations
 
 from html import escape
 
-from .analyzer import ALIGN_KO, EmployeeProfile
+from .analyzer import ALIGN_KO, EmployeeProfile, line_label
 from .composer import Block, number_marker
 
 ACCENT = "#1f5f8b"
@@ -38,7 +38,7 @@ def profile_html(prof: EmployeeProfile) -> str:
                      f'오른쪽 {m.get("right", "-")} mm'),
         ("본문 글꼴", f'{escape(body["font"] or "-")} {_agree(body["agree"]["font"], n)}'),
         ("본문 크기", f'{_pt(body["size"])} {_agree(body["agree"]["size"], n)}'),
-        ("줄 간격", f'{body["line"]}% {_agree(body["agree"]["line"], n)} · 정렬 {ALIGN_KO.get(body["align"], body["align"])}'),
+        ("줄 간격", f'{line_label(body["line"], body.get("line_type"))} {_agree(body["agree"]["line"], n)} · 정렬 {ALIGN_KO.get(body["align"], body["align"])}'),
         ("제목", (f'{escape(ts["font"])} {_pt(ts["size"])}{" 굵게" if ts["bold"] else ""} · '
                  f'{ALIGN_KO.get(ts["align"], ts["align"])} 정렬{" · 표(상자) 안에 제목" if ts["in_table"] else ""}')
          if ts else "뚜렷한 제목 서식 없음"),

@@ -24,7 +24,9 @@ PATTERN_MARKERS = [
     ("①", r"[①-⑳]"),
     ("❶", r"[❶-❿➊-➓]"),
 ]
-SYMBOL_MARKERS = "□■◇◆○●◎◦∘•·▶▷►▸‣➢✓✔-–—※*"
+# ㅇ(한글 자모)·￭ 는 공공기관 보고서에서 ○·■ 대신 흔히 쓰는 기호
+SYMBOL_MARKERS = "□■￭▪◾◇◆○●◎ㅇ❍◦∘•·▶▷►▸‣➢➤✓✔-–—※*"
+SPACE_REQUIRED = {"ㅇ", "-", "–", "—", "*"}   # 바로 뒤에 띄어쓰기가 있어야 기호로 본다
 NOTE_KEYS = {"※", "*"}
 _SYMBOL_NORMAL = {"–": "-", "—": "-", "∘": "◦"}
 
@@ -39,7 +41,7 @@ def detect_marker(text: str):
         if m:
             return key, key, m.end()
     m = _SYMBOL_RE.match(text)
-    if m:
+    if m and not (m.group(2) in SPACE_REQUIRED and not m.group(3)):
         sym = _SYMBOL_NORMAL.get(m.group(2), m.group(2))
         return sym, sym, m.end()
     return None
@@ -236,6 +238,7 @@ class DocProfile:
     headings: list[str]
     paragraphs: list[Para]
     stats: dict
+    section: str = "Contents/section0.xml"
 
     @property
     def level_keys(self) -> list[str]:
@@ -263,10 +266,26 @@ def _style_entry(paras: list[Para], key: str, label: str) -> dict:
     }
 
 
+_T_RE = re.compile(rb"<hp:t>([^<]*)</hp:t>")
+TITLE_SKIP = re.compile(r"^[\d\s.\-/()~:·,]*$|^\d{4}\s*\.\s*\d{1,2}\s*\.?\s*$|^\d{4}년\s*\d{1,2}월")
+
+
+def main_section(pkg: HwpxPackage) -> str:
+    """글이 가장 많은 구역(본문). 표지·목차가 앞 구역에 따로 있는 문서를 위해."""
+    paths = pkg.section_paths()
+    if len(paths) == 1:
+        return paths[0]
+    return max(paths, key=lambda sp: sum(len(m) for m in _T_RE.findall(pkg.files.get(sp, b""))))
+
+
+def _title_text(p) -> str:
+    return (p.table["first_text"] if p.kind == "table" else p.text).strip()
+
+
 def analyze_document(source: str | Path, pkg: HwpxPackage | None = None) -> DocProfile:
     pkg = pkg or HwpxPackage.open(source)
     header = HeaderInfo.parse(pkg.files["Contents/header.xml"])
-    sec_path = pkg.section_paths()[0]
+    sec_path = main_section(pkg)
     sec = parse_xml(pkg.files[sec_path])
     meta = pkg.metadata()
 
@@ -291,11 +310,13 @@ def analyze_document(source: str | Path, pkg: HwpxPackage | None = None) -> DocP
         weights[(p.char["font"], p.char["size"])] += len(p.text)
     body_font, body_size = weights.most_common(1)[0][0] if weights else ("", 10.0)
 
-    # 제목: 앞쪽 3개 내용 블록 중 가장 큰 글자 (한 칸짜리 표 제목 상자 포함)
+    # 제목: 앞쪽 내용 블록 중 가장 큰 글자 (한두 칸짜리 표 제목 상자 포함, 날짜·숫자만인 줄은 제외)
     content = [p for p in paras if p.kind != "empty"]
     title_para = None
     cands = []
-    for p in content[:3]:
+    for p in content[:6]:
+        if len(_title_text(p)) < 4 or TITLE_SKIP.match(_title_text(p)):
+            continue
         if p.kind == "p" and not (p.marker and p.marker[0] not in NOTE_KEYS and p.char["size"] <= body_size):
             cands.append(p)
         elif p.kind == "table" and p.table["cells"] <= 2 and p.table["first_text"]:
@@ -303,7 +324,7 @@ def analyze_document(source: str | Path, pkg: HwpxPackage | None = None) -> DocP
     if cands:
         best = max(cands, key=lambda p: (p.char["size"], p.char["bold"]))
         if best.char["size"] >= body_size * 1.15 or best.para.get("align") == "CENTER" or \
-                (best.kind == "table" and best is content[0]):
+                (best.kind == "table" and best is cands[0]):
             title_para = best
             best.role = "title"
 
@@ -323,8 +344,11 @@ def analyze_document(source: str | Path, pkg: HwpxPackage | None = None) -> DocP
         for p in groups[k]:
             p.role = "note"
 
-    # 작성 정보(날짜·부서) 줄: 제목 바로 뒤, 첫 머리기호 전의 짧은 일반 문단
+    # 작성 정보(날짜·부서) 줄: 제목 바로 뒤, 첫 머리기호 전의 짧은 일반 문단 (표지처럼 제목 앞에 있는 짧은 줄 포함)
     if title_para is not None:
+        for p in content[:content.index(title_para)]:
+            if p.kind == "p" and p.role == "body" and len(p.text.strip()) <= 40:
+                p.role = "meta"
         for p in content[content.index(title_para) + 1:content.index(title_para) + 4]:
             if p.kind == "p" and p.role == "body" and len(p.text.strip()) <= 40:
                 p.role = "meta"
@@ -357,6 +381,7 @@ def analyze_document(source: str | Path, pkg: HwpxPackage | None = None) -> DocP
         page=page,
         body={"font": body_font, "size": body_size,
               "line": _mode(p.para["line"] for p in body_para) or 160,
+              "line_type": _mode(p.para.get("line_type", "PERCENT") for p in body_para) or "PERCENT",
               "align": _mode(p.para["align"] for p in body_para) or "JUSTIFY"},
         title_style=title_style,
         levels=levels,
@@ -369,6 +394,7 @@ def analyze_document(source: str | Path, pkg: HwpxPackage | None = None) -> DocP
                  "avg_len": round(statistics.mean(len(p.content) for p in writing_paras)) if writing_paras else 0},
         headings=[p.content for p in text_paras if p.role == "L1"],
         paragraphs=paras,
+        section=sec_path,
         stats={"paragraphs": len(text_paras), "chars": sum(len(p.text) for p in text_paras),
                "tables": len(tables)},
     )
@@ -445,6 +471,7 @@ class EmployeeProfile:
             "consistency": consistency,
             "page": rep.page,
             "body": {"font": font, "size": size, "line": line, "align": rep.body["align"],
+                     "line_type": rep.body.get("line_type", "PERCENT"),
                      "agree": {"font": font_n, "size": size_n, "line": line_n}},
             "title_style": rep.title_style,
             "levels": levels,
@@ -460,3 +487,11 @@ class EmployeeProfile:
             "titles": [d.title for d in docs],
         }
         return cls(name, docs, rep, summary)
+
+
+def line_label(value: int, line_type: str = "PERCENT") -> str:
+    """줄 간격 표시: 비율은 %, 고정·최소·여백 방식은 pt."""
+    if line_type in (None, "PERCENT"):
+        return f"{value}%"
+    name = {"FIXED": "고정", "AT_LEAST": "최소", "BETWEEN_LINES": "여백"}.get(line_type, line_type)
+    return f"{name} {value / 100:g}pt"
