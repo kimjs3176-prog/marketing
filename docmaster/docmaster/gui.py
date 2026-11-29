@@ -23,7 +23,7 @@ from .analyzer import ALIGN_KO, line_label
 from .drafter import DEFAULT_MODEL, LENGTHS
 from .report import blocks_html
 from .facts import missing_facts
-from .service import make_blocks, render, verify
+from .service import make_blocks, measure_pages, render, verify
 from .store import APP_NAME, Library, resource_path
 
 MODELS = ["claude-opus-5-5", "claude-sonnet-5-5", "claude-haiku-5-5"]
@@ -1007,7 +1007,8 @@ class MainWindow(QMainWindow):
             blocks = make_blocks(prof, mode, **kwargs)
             data = render(prof, blocks, base)
             missing = missing_facts(kwargs["request"], blocks) if mode == "draft" else []
-            return blocks, data, verify(data), missing
+            pages = measure_pages(prof, blocks, data, base)
+            return blocks, data, verify(data), missing, pages
 
         self.make_btn.setEnabled(False)
         self.make_btn.setText("초안을 쓰고 있어요… (30초~1분)" if mode == "draft" else "만들고 있어요…")
@@ -1022,7 +1023,7 @@ class MainWindow(QMainWindow):
         self.make_btn.setText("초안 작성하기" if self.mode_draft.isChecked() else "템플릿 만들기")
 
     def _made(self, prof, topic, res):
-        blocks, data, issues, missing = res
+        blocks, data, issues, missing, pages = res
         self._reset_make_btn()
         if issues:
             QMessageBox.warning(self, "확인이 필요해요", "만든 문서에서 문제가 발견됐어요. '서식을 가져올 문서'를 바꿔 보세요.\n\n"
@@ -1043,7 +1044,7 @@ class MainWindow(QMainWindow):
         Path(path).write_bytes(data)
         self.lib.set_config(save_dir=str(Path(path).parent))
         self.last_saved = Path(path)
-        self.result_label.setText(f"{kind}을 저장했어요")
+        self.result_label.setText(f"{kind}을 저장했어요 · 예상 분량 약 {pages:.1f}쪽")
         note = ""
         if missing:
             note = ("\n\n⚠ 요청 자료 중 초안에 없는 내용 — 직접 확인해 주세요: " + ", ".join(missing))
