@@ -157,7 +157,10 @@ class StressBuilder(ms.Builder):
             if item[0] == "TABLE":
                 sec.append(self._table(item[1]))
             else:
-                sec.append(self._p(*item))
+                p = self._p(*item[:3])
+                if len(item) > 3 and item[3] == "newpage":       # 이 문단부터 새 쪽
+                    p.set("pageBreak", "1")
+                sec.append(p)
         for la in list(sec.iter(f"{{{HP}}}linesegarray")):
             la.getparent().remove(la)
         return sec
@@ -331,12 +334,12 @@ HAN = {
                        "no_head": True, "label_col": True, "ratio": [1, 4]}),
             ("h1", "h1", "회의 안건"),
             ("body", "body", "2027년 기술사업화 지원사업 운영 방향과 성과지표 개선안을 논의하였습니다."),
-            ("h1", "h1", "주요 논의 내용"),
+            ("h1", "h1", "주요 논의 내용", "newpage"),
             ("h2", "h2", "지원사업 운영 방향"),
             ("body", "body", "지원 대상을 초기 창업기업까지 넓히고, 단계별 지원 체계를 도입하기로 하였습니다."),
             ("h2", "h2", "성과지표 개선"),
             ("body", "body", "계약 건수 중심 지표에 매출 연계 지표를 추가하는 방안을 검토하기로 하였습니다."),
-            ("h1", "h1", "향후 조치 사항"),
+            ("h1", "h1", "향후 조치 사항", "newpage"),
             ("body", "body", "사업화지원팀은 12월 중 운영지침 개정안을 마련하여 차기 회의에 보고합니다."),
         ]),
         ("현장 의견 수렴 간담회 결과", [
@@ -346,17 +349,59 @@ HAN = {
                        "no_head": True, "label_col": True, "ratio": [1, 4]}),
             ("h1", "h1", "간담회 개요"),
             ("body", "body", "실용화 사업에 대한 현장의 의견을 듣고 개선 과제를 찾기 위해 마련하였습니다."),
-            ("h1", "h1", "주요 건의 사항"),
+            ("h1", "h1", "주요 건의 사항", "newpage"),
             ("h2", "h2", "장비 지원"),
             ("body", "body", "소규모 농가의 장비 구입 부담을 줄여 달라는 의견이 많았습니다."),
             ("h2", "h2", "교육"),
             ("body", "body", "현장 실습 위주의 교육을 늘려 달라는 요청이 있었습니다."),
-            ("h1", "h1", "조치 계획"),
+            ("h1", "h1", "조치 계획", "newpage"),
             ("body", "body", "건의 사항은 내년도 사업 계획에 반영 여부를 검토하여 회신할 예정입니다."),
         ]),
     ],
 }
 HAN_COVER = [("cover", "cover", "회 의 결 과 보 고"), ("cdate", "cdate", "2026. 11."), ("corg", "corg", "가상농업진흥원 사업화지원팀")]
+
+
+def _png(w: int = 160, h: int = 90) -> bytes:
+    import struct
+    import zlib
+    rows = b"".join(b"\x00" + b"".join(bytes((31 + x % 60, 78 + y % 90, 121)) for x in range(w)) for y in range(h))
+    def chunk(tag, data):
+        return struct.pack(">I", len(data)) + tag + data + struct.pack(">I", zlib.crc32(tag + data) & 0xFFFFFFFF)
+    return (b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", w, h, 8, 2, 0, 0, 0))
+            + chunk(b"IDAT", zlib.compress(rows, 9)) + chunk(b"IEND", b""))
+
+
+def add_figure(data: bytes, before_text: str, caption: str) -> bytes:
+    """python-hwpx 로 그림을 넣고, 그림 문단과 설명 줄을 before_text 문단 앞으로 옮긴다."""
+    import tempfile
+    from hwpx import HwpxDocument
+    with tempfile.TemporaryDirectory() as td:
+        src = Path(td) / "in.hwpx"
+        src.write_bytes(data)
+        doc = HwpxDocument.open(str(src))
+        doc.add_picture(_png(), "png", width_mm=120, height_mm=68, alignment="CENTER")
+        doc.add_paragraph(caption)
+        out = Path(td) / "out.hwpx"
+        doc.save(str(out))
+        data = out.read_bytes()
+    with zipfile.ZipFile(io.BytesIO(data)) as z:
+        files = {n: z.read(n) for n in z.namelist()}
+    sec = etree.fromstring(files["Contents/section0.xml"])
+    paras = sec.findall("hp:p", NS)
+    pic_p, cap_p = paras[-2], paras[-1]
+    target = next(p for p in paras if "".join(t.text or "" for t in p.iter(f"{{{HP}}}t")).strip().startswith(before_text))
+    target.addprevious(pic_p)
+    target.addprevious(cap_p)
+    for la in list(sec.iter(f"{{{HP}}}linesegarray")):
+        la.getparent().remove(la)
+    files["Contents/section0.xml"] = DECL + etree.tostring(sec, encoding="utf-8")
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w") as z:
+        z.writestr(zipfile.ZipInfo("mimetype"), files.pop("mimetype"), compress_type=zipfile.ZIP_STORED)
+        for name, d in files.items():
+            z.writestr(name, d, compress_type=zipfile.ZIP_DEFLATED)
+    return buf.getvalue()
 
 
 def build_all(out: Path) -> list[Path]:
@@ -370,6 +415,8 @@ def build_all(out: Path) -> list[Path]:
         for title, body in emp["docs"]:
             b = StressBuilder(skel, emp)
             data = b.build2(title, body, **opts)
+            if title == "2027년 스마트농업 기술보급 추진계획":
+                data = add_figure(data, "□ 세부 추진 과제", "<그림 1> 스마트농업 기술보급 추진체계")
             name = f"{emp['author']}_{re.sub(r'[^0-9A-Za-z가-힣]+', '_', title).strip('_')}.hwpx"
             (out / name).write_bytes(data)
             paths.append(out / name)

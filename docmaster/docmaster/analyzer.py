@@ -135,6 +135,8 @@ class Para:
     role: str = "body"     # title | meta | L1.. | note | body | table | empty
     table: dict | None = None
     emph: tuple | None = None     # (강조 글자모양 id, 강조된 글, 내용 맨 앞인가)
+    page_break: bool = False      # 이 문단부터 새 쪽
+    figure: dict | None = None    # 그림·도형 문단: {"kind", "w", "h"} (HWPUNIT)
 
     @property
     def content(self) -> str:
@@ -175,7 +177,30 @@ def _table_info(tbl, header: HeaderInfo) -> dict:
     }
 
 
+FIGURE_TAGS = {"pic", "container", "ole", "chart", "rect", "ellipse", "arc", "polygon", "curve", "connectLine",
+               "line", "textart", "video"}
+CAPTION_RE = re.compile(r"^\s*([<〈\[［(]\s*(?:그림|사진|도표|도식|그래프)\s*)(\d+)(\s*[>〉\]］)])\s*")
+
+
+def _figure_info(p) -> dict | None:
+    for run in p:
+        if local(run) != "run":
+            continue
+        for c in run:
+            if local(c) in FIGURE_TAGS:
+                sz = next((e for e in c if local(e) == "sz"), None)
+                return {"kind": local(c), "w": int(sz.get("width", "0")) if sz is not None else 0,
+                        "h": int(sz.get("height", "0")) if sz is not None else 0}
+    return None
+
+
 def analyze_paragraph(i: int, p, header: HeaderInfo) -> Para:
+    para = _analyze_paragraph(i, p, header)
+    para.page_break = p.get("pageBreak") == "1"
+    return para
+
+
+def _analyze_paragraph(i: int, p, header: HeaderInfo) -> Para:
     tbls = tables_in(p)
     text = para_text(p)
     pp = header.paras.get(p.get("paraPrIDRef", "0"), {"left": 0, "intent": 0, "line": 160, "align": "JUSTIFY",
@@ -185,6 +210,9 @@ def analyze_paragraph(i: int, p, header: HeaderInfo) -> Para:
         ch = _dominant_char(cell_paragraphs(next(iter_cells(tbls[0])))[0], header) \
             if info["cells"] and cell_paragraphs(next(iter_cells(tbls[0]))) else _dominant_char(p, header)
         return Para(i, "table", text, ch, pp, role="table", table=info)
+    fig = _figure_info(p)
+    if fig is not None and len(text.strip()) <= 20:        # 그림·도형이 주인 문단
+        return Para(i, "figure", text, _dominant_char(p, header), pp, role="figure", figure=fig)
     if not text.strip():
         return Para(i, "empty", text, _dominant_char(p, header), pp, role="empty")
     ch = _dominant_char(p, header)
@@ -282,6 +310,7 @@ class DocProfile:
     paragraphs: list[Para]
     stats: dict
     section: str = "Contents/section0.xml"
+    page_breaks: dict = field(default_factory=dict)
 
     @property
     def level_keys(self) -> list[str]:
@@ -406,6 +435,8 @@ def analyze_document(source: str | Path, pkg: HwpxPackage | None = None) -> DocP
 
     # 표 위 단위 줄, 공문 라벨 줄(수신·제목·붙임 …), 끝의 발신명의
     for p in text_paras:
+        if p.role == "body" and CAPTION_RE.match(p.text):
+            p.role = "caption"
         if p.role == "body" and UNIT_RE.match(p.text):
             p.role = "unit"
         elif p.role in ("body", "meta") and LABEL_RE.match(p.text):
@@ -475,8 +506,19 @@ def analyze_document(source: str | Path, pkg: HwpxPackage | None = None) -> DocP
         paragraphs=paras,
         section=sec_path,
         stats={"paragraphs": len(text_paras), "chars": sum(len(p.text) for p in text_paras),
-               "tables": len(tables)},
+               "tables": len(tables), "figures": sum(1 for p in paras if p.role == "figure")},
+        page_breaks=_page_break_habit(paras),
     )
+
+
+def _page_break_habit(paras: list[Para]) -> dict:
+    """역할별로 '새 쪽에서 시작'하는 비율. 맨 처음 나오는 문단은 빼고 센다 (첫 쪽은 원래 새 쪽)."""
+    out = {}
+    for role in ("L1", "table", "title"):
+        items = [p for p in paras if p.role == role][1:]
+        if items:
+            out[role] = round(sum(1 for p in items if p.page_break) / len(items), 2)
+    return out
 
 
 # ---------------------------------------------------------------- 직원 대표 서식
@@ -563,6 +605,8 @@ class EmployeeProfile:
                         "endings": dict(endings.most_common(5)),
                         "avg_len": round(statistics.mean(d.writing["avg_len"] for d in docs))},
             "headings": headings.most_common(12),
+            "figures": {"per_doc": round(sum(d.stats.get("figures", 0) for d in docs) / n, 1)},
+            "l1_newpage": round(statistics.mean(d.page_breaks.get("L1", 0) for d in docs), 2),
             "titles": [d.title for d in docs],
         }
         return cls(name, docs, rep, summary)

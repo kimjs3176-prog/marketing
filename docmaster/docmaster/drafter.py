@@ -22,7 +22,7 @@ DRAFT_SCHEMA = {
             "items": {
                 "type": "object",
                 "properties": {
-                    "kind": {"type": "string", "enum": ["item", "note", "body", "table"]},
+                    "kind": {"type": "string", "enum": ["item", "note", "body", "table", "figure"]},
                     "level": {"type": "integer"},
                     "text": {"type": "string"},
                     "rows": {"type": "array", "items": {"type": "array", "items": {"type": "string"}}},
@@ -82,6 +82,9 @@ def style_brief(profile: EmployeeProfile, include_examples: bool = True) -> str:
     if any(p.role == "label" for p in rep.paragraphs):
         lines.append("[공문 형식] 기관명·수신·제목·붙임·발신명의 줄은 프로그램이 원본 양식대로 넣습니다. title 에 제목만, "
                      "blocks 에는 본문(1. 가. 1) 가) 수준)만 쓰고 '붙임'·'끝.' 문구는 쓰지 마세요.")
+    figs = profile.summary.get("figures", {}).get("per_doc", 0)
+    lines.append(f"[그림] 문서당 평균 {figs}개" + (" — 도식·사진 자리는 kind=figure 로 표시" if figs >= 0.5 else
+                                              " — 그림은 거의 쓰지 않음, figure 블록을 쓰지 마세요"))
     lines.append(f"[작성 정보 줄] {'제목 아래에 날짜·부서를 적음' if any(p.role == 'meta' for p in rep.paragraphs) else '없음'}")
     return "\n".join(x for x in lines if x)
 
@@ -102,6 +105,8 @@ SYSTEM = """당신은 공공기관·기업의 내부 보고서를 쓰는 문서 
 - 확인되지 않은 수치·고유명사는 지어내지 말고 '○○', '[확인 필요]' 처럼 자리표시로 남깁니다. 사용자가 준 사실은 정확히 반영합니다.
 - 굵게 강조할 핵심어는 **핵심어** 처럼 별표 두 개로 감쌉니다. 스타일 설명서에 '강조' 습관이 적힌 수준에서만,
   그 비율만큼 쓰고, 강조 습관이 없는 수준에서는 쓰지 않습니다. 제목·표 안에서는 쓰지 않습니다.
+- kind=figure 는 사진·도식·그래프가 들어갈 자리입니다. text 에 '그림 제목: 넣을 내용 설명'을 씁니다
+  (예: "추진체계도: 진흥원 → 과학원 → 수요기업"). 스타일 설명서에 그림 습관이 있을 때만, 꼭 필요한 곳에 씁니다.
 - meta 에는 작성 정보 줄(예: 날짜와 부서)을 쓰고, 작성자가 그런 줄을 쓰지 않으면 빈 문자열로 둡니다."""
 
 
