@@ -86,8 +86,15 @@ def blocks_html(blocks: list[Block], prof: EmployeeProfile) -> str:
     keys = [lv["key"] for lv in prof.representative.levels]
     counters: dict[int, int] = {}
     out = ['<div style="font-size:11pt">']
+    notes: list[str] = []
+
+    def fn(m):
+        notes.append(m.group(1))
+        return f"<sup>{len(notes)})</sup>"
+
     for b in blocks:
         t = re.sub(r"\*\*([^*]+)\*\*", r"<b>\1</b>", escape(b.text))
+        t = re.sub(r"\[\^([^\]]+)\]", fn, t)
         if b.kind == "title":
             out.append(f'<p align="center" style="font-size:16pt"><b>{t}</b></p>')
         elif b.kind == "meta":
@@ -138,5 +145,8 @@ def blocks_html(blocks: list[Block], prof: EmployeeProfile) -> str:
             out.append("<p>&nbsp;</p>")
         else:
             out.append(f"<p>{t}</p>")
+    if notes:
+        out.append('<hr style="width:30%;margin-left:0">')
+        out.extend(f'<p style="font-size:9pt;color:#444">{i}) {n}</p>' for i, n in enumerate(notes, 1))
     out.append("</div>")
     return "\n".join(out)

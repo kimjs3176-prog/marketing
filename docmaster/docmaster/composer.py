@@ -31,10 +31,11 @@ KEEP_SECTION_CTRL = {"header", "footer", "pageNum", "pageHiding", "colPr", "newN
 NUM_RE = re.compile(r"^[\s+\-−△▲▼]*[\d][\d,.]*\s*(%p?|건|개|개사|명|곳|회|배|점|톤|ha|㎡|kg|시간|일|개월|년|"
                     r"원|천\s?원|만\s?원|백만\s?원|억\s?원|조\s?원)?\s*$")
 EMPH_RE = re.compile(r"\*\*[^*]+\*\*")
+FOOTNOTE_RE = re.compile(r"\[\^([^\]]+)\]")        # 문장 뒤 [^각주 내용]
 
 
 def strip_emph(text: str) -> str:
-    return text.replace("**", "")
+    return FOOTNOTE_RE.sub("", text.replace("**", ""))
 
 
 LONG_CELL = 24          # 이보다 긴(한글 12자 넘는) 본문 칸은 왼쪽 정렬
@@ -218,7 +219,74 @@ class Composer:
         el = self._text_para_plain(para, prefix_key, content, counter)
         if EMPH_RE.search(content):
             self._apply_emphasis(el, para.role)
+        if FOOTNOTE_RE.search(content):
+            self._apply_footnotes(el)
         return el
+
+    # ------------------------------------------------------------ 각주
+    def _footnote_ctrl(self, text: str):
+        """각주 개체: 직원 문서의 각주가 있으면 그 모양을, 없으면 한글 기본 '각주' 스타일로."""
+        self._fn_no = getattr(self, "_fn_no", 0) + 1
+        proto = next((c for c in self.sec.iter(f"{{{HP}}}ctrl") if any(local(x) == "footNote" for x in c)), None)
+        if proto is not None:
+            ctrl = copy.deepcopy(proto)
+            fn = next(x for x in ctrl if local(x) == "footNote")
+            p = next(fn.iter(f"{{{HP}}}p"))
+            sub = p.getparent()
+            for extra in [q for q in sub if local(q) == "p" and q is not p]:
+                sub.remove(extra)
+            for e in list(p.iter(f"{{{HP}}}linesegarray")):
+                e.getparent().remove(e)
+            ts = run_texts(p)
+            for t in ts:
+                set_t(t, "")
+            if ts:
+                set_t(ts[-1], " " + text if not text.startswith(" ") else text)
+            else:
+                run = next((r for r in p if local(r) == "run"), None)
+                tt = run.makeelement(f"{{{HP}}}t", {})
+                tt.text = " " + text
+                run.append(tt)
+        else:
+            style = next((st for st in self.header.iter(f"{{{HH}}}style") if st.get("name") == "각주"), None)
+            ppr = style.get("paraPrIDRef", "0") if style is not None else "0"
+            cpr = style.get("charPrIDRef", "0") if style is not None else "0"
+            sid = style.get("id", "0") if style is not None else "0"
+            xml = (f'<hp:ctrl xmlns:hp="{HP}"><hp:footNote number="1" suffixChar="41" instId="0">'
+                   '<hp:subList id="" textDirection="HORIZONTAL" lineWrap="BREAK" vertAlign="TOP" linkListIDRef="0" '
+                   'linkListNextIDRef="0" textWidth="0" textHeight="0" hasTextRef="0" hasNumRef="0">'
+                   f'<hp:p id="0" paraPrIDRef="{ppr}" styleIDRef="{sid}" pageBreak="0" columnBreak="0" merged="0">'
+                   f'<hp:run charPrIDRef="{cpr}"><hp:ctrl><hp:autoNum num="1" numType="FOOTNOTE">'
+                   '<hp:autoNumFormat type="DIGIT" userChar="" prefixChar="" suffixChar=")" supscript="0"/>'
+                   '</hp:autoNum></hp:ctrl><hp:t></hp:t></hp:run></hp:p></hp:subList></hp:footNote></hp:ctrl>')
+            ctrl = parse_xml(xml.encode())
+            set_t(run_texts(next(ctrl.iter(f"{{{HP}}}p")))[0], " " + text)
+        fn = next(x for x in ctrl if local(x) == "footNote")
+        fn.set("number", str(self._fn_no))
+        fn.set("instId", str(1900000000 + self._fn_no))
+        for an in fn.iter(f"{{{HP}}}autoNum"):
+            an.set("num", str(self._fn_no))
+        return ctrl
+
+    def _apply_footnotes(self, el) -> None:
+        """'…[^각주 내용]' 표시를 그 자리의 한글 각주로 바꾼다 (글자 조각 사이에 각주 개체)."""
+        for t in run_texts(el):
+            text = t_text(t)
+            if "[^" not in text:
+                continue
+            run = t.getparent()
+            parts = FOOTNOTE_RE.split(text)           # [글, 각주, 글, 각주, 글 …]
+            set_t(t, parts[0])
+            anchor = t
+            for k in range(1, len(parts), 2):
+                ctrl = self._footnote_ctrl(parts[k].strip())
+                anchor.addnext(ctrl)
+                anchor = ctrl
+                if parts[k + 1]:
+                    nt = run.makeelement(f"{{{HP}}}t", {})
+                    nt.text = parts[k + 1]
+                    anchor.addnext(nt)
+                    anchor = nt
 
     def _apply_emphasis(self, el, role: str) -> None:
         """'**핵심어**' 표시를 그 직원의 강조 글자모양 run 으로 바꾼다 (없으면 본문 글자를 굵게)."""
@@ -979,6 +1047,8 @@ def template_blocks(doc: az.DocProfile, keep_headings: bool = True, title: str |
                 lv = doc.levels[lvl - 1] if lvl - 1 < len(doc.levels) else {}
                 if lv.get("emphasis", 0) >= 0.4 and lv.get("emph_lead", 0) >= 0.5:
                     text = "**[핵심어]** " + text
+            if p.footnotes:
+                text += "[^(각주 내용)]"
             blocks.append(Block("item", text, level=lvl))
         elif role == "note":
             blocks.append(Block("note", "[참고 사항]"))

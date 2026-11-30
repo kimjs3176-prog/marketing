@@ -58,6 +58,12 @@ jobs:
           python -c "import zipfile,sys; from hwpx.hwp5.writer import write_hwp5; z=zipfile.ZipFile(sys.argv[1]); open(sys.argv[2],'wb').write(write_hwp5({n: z.read(n) for n in z.namelist()}))" $samples[0] "$env:RUNNER_TEMP/check.hwp"
           & "dist/문서의달인/문서의달인-cli.exe" analyze "$env:RUNNER_TEMP/check.hwp"
           if ($LASTEXITCODE -ne 0) { exit 1 }
+          # 대표 서식 꾸러미(.dmpack) 만들기·쓰기
+          & "dist/문서의달인/문서의달인-cli.exe" pack @samples -n 김보고 -o "$env:RUNNER_TEMP/check.dmpack"
+          & "dist/문서의달인/문서의달인-cli.exe" template "$env:RUNNER_TEMP/check.dmpack" -o "$env:RUNNER_TEMP/check2.hwpx"
+          if (-not (Test-Path "$env:RUNNER_TEMP/check2.hwpx")) { exit 1 }
+          # API 키 저장소가 Windows 자격 증명 관리자로 잡히는지
+          python -c "import keyring; b = type(keyring.get_keyring()).__module__; print(b); assert 'Windows' in b"
 
       - name: 압축
         shell: pwsh

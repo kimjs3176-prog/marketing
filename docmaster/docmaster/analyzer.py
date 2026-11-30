@@ -137,6 +137,7 @@ class Para:
     emph: tuple | None = None     # (강조 글자모양 id, 강조된 글, 내용 맨 앞인가)
     page_break: bool = False      # 이 문단부터 새 쪽
     figure: dict | None = None    # 그림·도형 문단: {"kind", "w", "h"} (HWPUNIT)
+    footnotes: list = field(default_factory=list)   # 문단에 달린 각주 내용
 
     @property
     def content(self) -> str:
@@ -197,6 +198,9 @@ def _figure_info(p) -> dict | None:
 def analyze_paragraph(i: int, p, header: HeaderInfo) -> Para:
     para = _analyze_paragraph(i, p, header)
     para.page_break = p.get("pageBreak") == "1"
+    para.footnotes = [" ".join(para_text(q) for q in fn.iter(f"{{{HP}}}p")).strip()
+                      for run in p if local(run) == "run" for c in run if local(c) == "ctrl"
+                      for fn in c if local(fn) == "footNote"]
     return para
 
 
@@ -506,7 +510,8 @@ def analyze_document(source: str | Path, pkg: HwpxPackage | None = None) -> DocP
         paragraphs=paras,
         section=sec_path,
         stats={"paragraphs": len(text_paras), "chars": sum(len(p.text) for p in text_paras),
-               "tables": len(tables), "figures": sum(1 for p in paras if p.role == "figure")},
+               "tables": len(tables), "figures": sum(1 for p in paras if p.role == "figure"),
+               "footnotes": sum(len(p.footnotes) for p in paras)},
         page_breaks=_page_break_habit(paras),
     )
 
@@ -606,6 +611,7 @@ class EmployeeProfile:
                         "avg_len": round(statistics.mean(d.writing["avg_len"] for d in docs))},
             "headings": headings.most_common(12),
             "figures": {"per_doc": round(sum(d.stats.get("figures", 0) for d in docs) / n, 1)},
+            "footnotes": {"per_doc": round(sum(d.stats.get("footnotes", 0) for d in docs) / n, 1)},
             "l1_newpage": round(statistics.mean(d.page_breaks.get("L1", 0) for d in docs), 2),
             "titles": [d.title for d in docs],
             "phrases": frequent_phrases(docs),

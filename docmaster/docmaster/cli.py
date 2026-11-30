@@ -18,11 +18,28 @@ from .drafter import DEFAULT_MODEL, DraftError, style_brief
 from .service import make_blocks, render, verify
 
 
+_TMP = []
+
+
 def _files(patterns: list[str]) -> list[Path]:
+    """문서 경로들. .dmpack(대표 서식 꾸러미)은 풀어서 그 안의 문서를 쓴다."""
+    import tempfile
+    from .store import PACK_EXT, read_pack
     out = []
     for p in patterns:
         out += [Path(x) for x in (glob.glob(p) or [p])]
-    return [p for p in out if p.suffix.lower() in (".hwpx", ".hwp")]
+    docs = []
+    for p in out:
+        if p.suffix.lower() == PACK_EXT:
+            files, manifest = read_pack(p)
+            td = tempfile.TemporaryDirectory()
+            _TMP.append((td, manifest))
+            for name, data in files.items():
+                (Path(td.name) / name).write_bytes(data)
+                docs.append(Path(td.name) / name)
+        elif p.suffix.lower() in (".hwpx", ".hwp"):
+            docs.append(p)
+    return docs
 
 
 def _profile(args) -> EmployeeProfile:
@@ -30,13 +47,18 @@ def _profile(args) -> EmployeeProfile:
     if not files:
         sys.exit("분석할 한글 문서(.hwpx, .hwp)가 없습니다.")
     docs = [analyze_document(f) for f in files]
-    name = args.name or docs[0].creator or "직원"
+    name = args.name or (_TMP[0][1].get("employee") if _TMP else None) or docs[0].creator or "직원"
     return EmployeeProfile.build(name, docs)
 
 
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(prog="문서의달인", description="직원 HWPX 서식 분석 · 대표 템플릿 · 초안 작성")
     sub = ap.add_subparsers(dest="cmd", required=True)
+
+    pk = sub.add_parser("pack", help="직원 문서를 대표 서식 꾸러미(.dmpack)로 묶기 (동료와 공유용)")
+    pk.add_argument("files", nargs="+")
+    pk.add_argument("-n", "--name", required=True)
+    pk.add_argument("-o", "--out", required=True)
 
     a = sub.add_parser("analyze", help="대표 서식 분석 결과 출력")
     a.add_argument("files", nargs="+")
@@ -65,6 +87,18 @@ def main(argv: list[str] | None = None) -> int:
     d.add_argument("--fix", action="store_true", help="공문서 표기 규칙 문제를 자동으로 고침")
 
     args = ap.parse_args(argv)
+    if args.cmd == "pack":
+        from .store import Library
+        import tempfile
+        with tempfile.TemporaryDirectory() as td:
+            lib = Library(td)
+            errors = lib.add_documents(args.name, _files(args.files))
+            for e in errors:
+                print(e, file=sys.stderr)
+            out = lib.export_pack(lib.employees()[0], args.out)
+            n = len(lib.documents(lib.employees()[0]))
+        print(f"저장: {out} (문서 {n}건)")
+        return 0
     prof = _profile(args)
 
     if args.cmd == "analyze":
@@ -81,7 +115,9 @@ def main(argv: list[str] | None = None) -> int:
         if req.startswith("@"):
             req = Path(req[1:]).read_text(encoding="utf-8")
         try:
+            from .keystore import get_api_key
             blocks = make_blocks(prof, "outline" if args.offline else "draft", topic=args.topic, request=req,
+                                 api_key=get_api_key(),
                                  length=args.length, dept=args.dept, model=args.model,
                                  include_examples=not args.no_examples)
         except DraftError as e:

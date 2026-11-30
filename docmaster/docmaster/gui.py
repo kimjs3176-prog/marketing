@@ -25,9 +25,10 @@ from .drafter import DEFAULT_MODEL, LENGTHS
 from .report import blocks_html
 from .editmodel import EDITABLE_KINDS, KIND_LABELS, LABEL_KIND, Row, block_to_row, row_to_block, section_range
 from .facts import missing_facts
+from .keystore import get_api_key, migrate, set_api_key, store_name
 from .lint import apply_fixes, lint_blocks
 from .service import make_blocks, measure_pages, pick_base, render, verify
-from .store import APP_NAME, Library, resource_path
+from .store import APP_NAME, PACK_EXT, Library, resource_path
 
 MODELS = ["claude-opus-5-5", "claude-sonnet-5-5", "claude-haiku-5-5"]
 
@@ -299,14 +300,14 @@ class SettingsDialog(QDialog):
         super().__init__(parent)
         self.lib = lib
         self.setWindowTitle("설정")
-        self.setMinimumWidth(480)
+        self.setMinimumWidth(520)
         cfg = lib.config()
         lay = QVBoxLayout(self)
         lay.setContentsMargins(28, 26, 28, 24)
         lay.setSpacing(8)
         lay.addWidget(label("설정", "h2"))
         lay.addSpacing(8)
-        self.key = QLineEdit(cfg.get("api_key", ""))
+        self.key = QLineEdit(get_api_key(lib) if store_name() != "설정 파일" or cfg.get("api_key") else "")
         self.key.setEchoMode(QLineEdit.Password)
         self.key.setPlaceholderText("sk-ant-…  (비워 두면 환경변수 ANTHROPIC_API_KEY 사용)")
         self.model = QComboBox()
@@ -320,10 +321,30 @@ class SettingsDialog(QDialog):
         for title, w in [("Claude API 키", self.key), ("AI 모델", self.model), ("기본 작성 부서", self.dept)]:
             lay.addWidget(label(title, "field"))
             lay.addWidget(w)
+            if w is self.key:
+                where = store_name()
+                safe = where != "설정 파일"
+                lay.addWidget(label(f"🔒 {where}에 안전하게 저장돼요" if safe else
+                                    "⚠ 이 PC에 안전한 키 저장소가 없어 설정 파일에 저장돼요. 공용 PC라면 "
+                                    "환경변수 ANTHROPIC_API_KEY 를 쓰세요.", "good" if safe else "warn", wrap=True))
             lay.addSpacing(6)
         lay.addWidget(self.examples)
-        note = label("API 키는 이 PC에만 저장돼요. 초안을 쓸 때는 주제·요청사항과 서식 요약이 Claude API로 전송됩니다.\n"
-                     f"보관 위치: {lib.home}", "faint", wrap=True)
+        lay.addSpacing(6)
+        lay.addWidget(label("직원 서식 보관함 위치", "field"))
+        row = QHBoxLayout()
+        self.lib_path = QLineEdit(str(lib.emp_dir))
+        self.lib_path.setReadOnly(True)
+        pick = QPushButton("바꾸기")
+        pick.clicked.connect(self._pick_dir)
+        reset = QPushButton("이 PC 기본값")
+        reset.clicked.connect(lambda: self.lib_path.setText(str(lib.home / "employees")))
+        row.addWidget(self.lib_path, 1)
+        row.addWidget(pick)
+        row.addWidget(reset)
+        lay.addLayout(row)
+        lay.addWidget(label("팀 공유 폴더(네트워크 드라이브)로 바꾸면 같은 폴더를 쓰는 동료와 대표 서식을 함께 써요. "
+                            "API 키 같은 개인 설정은 이 PC에만 남아요.", "faint", wrap=True))
+        note = label("초안을 쓸 때는 주제·요청사항과 서식 요약이 Claude API로 전송됩니다.", "faint", wrap=True)
         lay.addWidget(note)
         lay.addSpacing(10)
         row = QHBoxLayout()
@@ -336,9 +357,19 @@ class SettingsDialog(QDialog):
         row.addWidget(save, 2)
         lay.addLayout(row)
 
+    def _pick_dir(self):
+        d = QFileDialog.getExistingDirectory(self, "직원 서식 보관함 폴더 선택", self.lib_path.text())
+        if d:
+            self.lib_path.setText(d)
+
     def accept(self):
-        self.lib.set_config(api_key=self.key.text().strip(), model=self.model.currentText().strip() or DEFAULT_MODEL,
+        set_api_key(self.lib, self.key.text())
+        self.lib.set_config(model=self.model.currentText().strip() or DEFAULT_MODEL,
                             dept=self.dept.text().strip(), include_examples=self.examples.isChecked())
+        new_dir = Path(self.lib_path.text())
+        if new_dir != self.lib.emp_dir:
+            default = new_dir == self.lib.home / "employees"
+            self.lib.set_library_dir(None if default else new_dir)
         super().accept()
 
 
@@ -374,6 +405,8 @@ class MainWindow(QMainWindow):
         self._toast_timer.setSingleShot(True)
         self._toast_timer.timeout.connect(self.toast_label.hide)
         self.refresh_employees()
+        if migrate(self.lib):
+            QTimer.singleShot(400, lambda: self.toast(f"API 키를 {store_name()}로 옮겼어요"))
 
     # ------------------------------------------------------------ 왼쪽: 직원 목록
     def _build_sidebar(self):
@@ -409,7 +442,38 @@ class MainWindow(QMainWindow):
         bulk.setObjectName("text")
         bulk.clicked.connect(lambda: self.add_bulk())
         lay.addWidget(bulk)
+        imp = QPushButton("공유받은 대표 서식 가져오기")
+        imp.setObjectName("text")
+        imp.clicked.connect(lambda: self.import_packs())
+        lay.addWidget(imp)
         return side
+
+    def export_pack(self):
+        name = self.current_employee()
+        if not name or not self.lib.documents(name):
+            self.toast("내보낼 문서가 없어요")
+            return
+        default = Path(self.lib.config().get("save_dir") or Path.home()) / f"{display_name(name)}_대표서식{PACK_EXT}"
+        path, _ = QFileDialog.getSaveFileName(self, "대표 서식 내보내기", str(default), f"대표 서식 꾸러미 (*{PACK_EXT})")
+        if path:
+            out = self.lib.export_pack(name, path)
+            self.toast(f"{out.name} 로 내보냈어요 — 동료에게 보내 주세요")
+
+    def import_packs(self, files=None):
+        if not files:
+            files, _ = QFileDialog.getOpenFileNames(self, "대표 서식 가져오기", "", f"대표 서식 꾸러미 (*{PACK_EXT})")
+        last, errs = None, []
+        for f in files or []:
+            try:
+                last, e = self.lib.import_pack(f)
+                errs += e
+            except ValueError as e:
+                errs.append(f"{Path(f).name}: {e}")
+        if last:
+            self.refresh_employees(last)
+            self.toast(f"'{display_name(last)}' 대표 서식을 가져왔어요")
+        if errs:
+            QMessageBox.warning(self, "일부를 가져오지 못했어요", "\n".join(errs))
 
     def _employee_row(self, name: str, sub: str) -> QWidget:
         w = QWidget()
@@ -487,6 +551,7 @@ class MainWindow(QMainWindow):
         more.setObjectName("white")
         menu = QMenu(more)
         menu.addAction("이름 바꾸기", self.rename_employee)
+        menu.addAction("대표 서식 내보내기 (.dmpack)…", self.export_pack)
         menu.addAction("이 직원 삭제", self.remove_employee)
         more.setMenu(menu)
         head.addWidget(more, 0, Qt.AlignTop)
@@ -1052,7 +1117,7 @@ class MainWindow(QMainWindow):
         blocks = self._editor_blocks()
         start, end = section_range(blocks, i)
         cfg = self.lib.config()
-        api_key = cfg.get("api_key") or os.environ.get("ANTHROPIC_API_KEY")
+        api_key = get_api_key(self.lib)
         prof, instr = self.edit_ctx["prof"], self.ai_instr.text()
 
         def job():
@@ -1268,6 +1333,7 @@ class MainWindow(QMainWindow):
 
     def open_settings(self):
         if SettingsDialog(self.lib, self).exec():
+            self.refresh_employees()
             if not self.dept.text():
                 self.dept.setText(self.lib.config().get("dept", ""))
             self.toast("설정을 저장했어요")
@@ -1278,6 +1344,10 @@ class MainWindow(QMainWindow):
             e.acceptProposedAction()
 
     def dropEvent(self, e):
+        packs = [u.toLocalFile() for u in e.mimeData().urls() if u.toLocalFile().lower().endswith(PACK_EXT)]
+        if packs:
+            self.import_packs(packs)
+            return
         files = [u.toLocalFile() for u in e.mimeData().urls() if u.toLocalFile().lower().endswith((".hwpx", ".hwp"))]
         if not files:
             self.toast("한글 문서(.hwpx, .hwp)만 넣을 수 있어요")
@@ -1298,7 +1368,7 @@ class MainWindow(QMainWindow):
         draft = self.mode_draft.isChecked()
         topic = self.topic.text().strip()
         cfg = self.lib.config()
-        api_key = cfg.get("api_key") or os.environ.get("ANTHROPIC_API_KEY")
+        api_key = get_api_key(self.lib)
         if draft and not topic:
             self.toast("어떤 주제로 쓸지 알려 주세요")
             self.topic.setFocus()
@@ -1345,7 +1415,7 @@ class MainWindow(QMainWindow):
                                 + "\n".join(issues[:10]))
         kind = "초안" if self.mode_draft.isChecked() else "템플릿"
         cfg = self.lib.config()
-        can_ai = bool(cfg.get("api_key") or os.environ.get("ANTHROPIC_API_KEY"))
+        can_ai = bool(get_api_key(self.lib))
         base_path = self.base_doc.currentData()
         base = self.lib.doc_profile(Path(base_path)) if base_path else None
         self._open_editor(prof, topic, blocks, missing, pages, base, kind, can_ai)

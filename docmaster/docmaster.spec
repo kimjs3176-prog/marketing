@@ -7,7 +7,8 @@ excludes = ["tkinter", "PySide6.QtWebEngineCore", "PySide6.QtWebEngineWidgets", 
             "PySide6.QtQuick", "PySide6.QtQml", "PySide6.QtMultimedia", "PySide6.QtCharts",
             "PySide6.QtDataVisualization", "PySide6.QtPdf", "PySide6.QtNetwork", "matplotlib", "numpy"]
 
-a = Analysis(["app.py"], pathex=["."], datas=datas, excludes=excludes, noarchive=False)
+a = Analysis(["app.py"], pathex=["."], datas=datas, excludes=excludes, noarchive=False,
+             hiddenimports=["keyring.backends.Windows", "keyring.backends.fail"])
 pyz = PYZ(a.pure)
 
 gui = EXE(pyz, a.scripts, [], exclude_binaries=True, name="문서의달인", console=False,
