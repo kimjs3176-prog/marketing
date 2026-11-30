@@ -80,4 +80,12 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         shell: pwsh
-        run: gh release create "${{ github.ref_name }}" "dist/docmaster-windows.zip" --title "문서의달인 ${{ github.ref_name }}" --notes "Windows용 문서의달인. 압축을 풀고 문서의달인.exe 를 실행하세요."
+        # 웹에서 릴리스를 먼저 만든 경우(태그도 함께 생성)에는 그 릴리스에 exe 압축 파일만 올린다
+        run: |
+          gh release view "${{ github.ref_name }}" *> $null
+          if ($LASTEXITCODE -eq 0) {
+            gh release upload "${{ github.ref_name }}" "dist/docmaster-windows.zip" --clobber
+          } else {
+            gh release create "${{ github.ref_name }}" "dist/docmaster-windows.zip" --title "문서의달인 ${{ github.ref_name }}" --notes "Windows용 문서의달인. 압축을 풀고 문서의달인.exe 를 실행하세요."
+          }
+          exit $LASTEXITCODE
