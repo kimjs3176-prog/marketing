@@ -17,7 +17,7 @@ def _safe_console() -> None:
 
 
 if __name__ == "__main__":
-    if len(sys.argv) > 1 and sys.argv[1] in ("analyze", "template", "draft", "-h", "--help"):
+    if len(sys.argv) > 1 and sys.argv[1] in ("analyze", "template", "draft", "pack", "-h", "--help"):
         _safe_console()
         from docmaster.cli import main
         sys.exit(main())

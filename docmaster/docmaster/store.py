@@ -6,6 +6,9 @@ import os
 import re
 import shutil
 import sys
+import tempfile
+import zipfile
+from datetime import date
 from pathlib import Path
 
 from .analyzer import DocProfile, EmployeeProfile, analyze_document
@@ -28,14 +31,51 @@ def default_home() -> Path:
 
 
 def safe_name(name: str) -> str:
-    name = re.sub(r'[\\/:*?"<>|\x00-\x1f]+', "_", name).strip(" .")
+    name = re.sub(r'[\\/:*?"<>|\x00-\x1f]+', "_", name)
+    name = re.sub(r"\.{2,}", "_", name).strip(" ._")
     return name or "이름없음"
+
+
+PACK_EXT = ".dmpack"
+PACK_FORMAT = "docmaster-pack"
+PACK_MAX_FILES = 200
+PACK_MAX_BYTES = 300 * 1024 * 1024
+
+
+def read_pack(src: str | Path) -> tuple[dict[str, bytes], dict]:
+    """.dmpack 을 안전하게 읽는다: manifest.json 과 docs/*.hwpx 만, 경로 조작·과대 파일 거부."""
+    try:
+        z = zipfile.ZipFile(src)
+    except zipfile.BadZipFile as e:
+        raise ValueError("대표 서식 꾸러미(.dmpack) 파일이 아닙니다.") from e
+    with z:
+        try:
+            manifest = json.loads(z.read("manifest.json").decode("utf-8"))
+        except (KeyError, ValueError) as e:
+            raise ValueError("꾸러미에 manifest.json 이 없거나 깨졌습니다.") from e
+        if manifest.get("format") != PACK_FORMAT:
+            raise ValueError("문서의달인 대표 서식 꾸러미가 아닙니다.")
+        infos = [i for i in z.infolist() if not i.is_dir() and i.filename != "manifest.json"]
+        if len(infos) > PACK_MAX_FILES or sum(i.file_size for i in infos) > PACK_MAX_BYTES:
+            raise ValueError("꾸러미가 너무 큽니다.")
+        files = {}
+        for i in infos:
+            parts = i.filename.split("/")
+            if len(parts) != 2 or parts[0] != "docs" or not parts[1].lower().endswith(".hwpx") \
+                    or parts[1] in ("", ".", "..") or "\\" in parts[1] or ":" in parts[1]:
+                continue                                    # 엉뚱한 경로·파일은 무시
+            files[safe_name(parts[1])] = z.read(i)
+    if not files:
+        raise ValueError("꾸러미에 문서가 없습니다.")
+    return files, manifest
 
 
 class Library:
     def __init__(self, home: str | Path | None = None):
-        self.home = Path(home) if home else default_home()
-        self.emp_dir = self.home / "employees"
+        self.home = Path(home) if home else default_home()      # 개인 설정(API 키 등)은 늘 이 PC에
+        self.home.mkdir(parents=True, exist_ok=True)
+        shared = self.config().get("library_dir")
+        self.emp_dir = Path(shared) if shared and Path(shared).is_dir() else self.home / "employees"
         self.emp_dir.mkdir(parents=True, exist_ok=True)
         self._cache: dict[str, tuple[tuple, EmployeeProfile]] = {}
         self._doc_cache: dict[tuple, DocProfile] = {}
@@ -55,6 +95,56 @@ class Library:
         cfg = self.config()
         cfg.update({k: v for k, v in kv.items()})
         self.config_path.write_text(json.dumps(cfg, ensure_ascii=False, indent=1), encoding="utf-8")
+
+    def del_config(self, key: str) -> None:
+        cfg = self.config()
+        cfg.pop(key, None)
+        self.config_path.write_text(json.dumps(cfg, ensure_ascii=False, indent=1), encoding="utf-8")
+
+    # ------------------------------------------------------------ 보관함 위치 (팀 공유 폴더)
+    def set_library_dir(self, path: str | Path | None) -> Path:
+        """직원 서식 보관함을 다른 폴더(예: 팀 공유 드라이브)로 바꾼다. None 이면 이 PC 기본 위치."""
+        if path:
+            target = Path(path)
+            target.mkdir(parents=True, exist_ok=True)
+            self.set_config(library_dir=str(target))
+        else:
+            self.del_config("library_dir")
+            target = self.home / "employees"
+            target.mkdir(parents=True, exist_ok=True)
+        self.emp_dir = target
+        self._cache.clear()
+        return target
+
+    # ------------------------------------------------------------ 대표 서식 꾸러미 (.dmpack)
+    def export_pack(self, name: str, dest: str | Path) -> Path:
+        """직원의 등록 문서와 분석 요약을 .dmpack(zip) 하나로 묶는다."""
+        dest = Path(dest)
+        if dest.suffix.lower() != PACK_EXT:
+            dest = dest.with_suffix(PACK_EXT)
+        docs = self.documents(name)
+        prof = self.profile(name)
+        manifest = {"format": PACK_FORMAT, "version": 1, "employee": name, "created": date.today().isoformat(),
+                    "app": "문서의달인", "docs": [d.name for d in docs],
+                    "summary": {k: prof.summary[k] for k in ("doc_count", "representative", "consistency")} if prof else {}}
+        with zipfile.ZipFile(dest, "w", zipfile.ZIP_DEFLATED) as z:
+            z.writestr("manifest.json", json.dumps(manifest, ensure_ascii=False, indent=1))
+            for d in docs:
+                z.write(d, f"docs/{d.name}")
+        return dest
+
+    def import_pack(self, src: str | Path, name: str | None = None) -> tuple[str, list[str]]:
+        """.dmpack 을 보관함에 넣는다. 같은 이름 직원이 있으면 문서를 합친다. (직원 이름, 오류 목록)"""
+        files, manifest = read_pack(src)
+        who = safe_name(name or manifest.get("employee") or Path(src).stem)
+        with tempfile.TemporaryDirectory() as td:
+            paths = []
+            for fname, data in files.items():
+                p = Path(td) / fname
+                p.write_bytes(data)
+                paths.append(p)
+            errors = self.add_documents(who, paths)
+        return who, errors
 
     # ------------------------------------------------------------ 직원
     def employees(self) -> list[str]:

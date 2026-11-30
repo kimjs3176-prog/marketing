@@ -404,6 +404,33 @@ def add_figure(data: bytes, before_text: str, caption: str) -> bytes:
     return buf.getvalue()
 
 
+def add_footnote(data: bytes, para_contains: str, note: str, after: str) -> bytes:
+    """python-hwpx 로 문단의 after 글 바로 뒤에 각주를 단다."""
+    import tempfile
+    from hwpx import HwpxDocument
+    with tempfile.TemporaryDirectory() as td:
+        src = Path(td) / "in.hwpx"
+        src.write_bytes(data)
+        doc = HwpxDocument.open(str(src))
+        p = next(x for x in doc.paragraphs if para_contains in x.text)
+        p.add_footnote(note, offset=p.text.index(after) + len(after))
+        out = Path(td) / "out.hwpx"
+        doc.save(str(out))
+        data = out.read_bytes()
+    with zipfile.ZipFile(io.BytesIO(data)) as z:
+        files = {n: z.read(n) for n in z.namelist()}
+    sec = etree.fromstring(files["Contents/section0.xml"])
+    for la in list(sec.iter(f"{{{HP}}}linesegarray")):
+        la.getparent().remove(la)
+    files["Contents/section0.xml"] = DECL + etree.tostring(sec, encoding="utf-8")
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w") as z:
+        z.writestr(zipfile.ZipInfo("mimetype"), files.pop("mimetype"), compress_type=zipfile.ZIP_STORED)
+        for name, d in files.items():
+            z.writestr(name, d, compress_type=zipfile.ZIP_DEFLATED)
+    return buf.getvalue()
+
+
 def build_all(out: Path) -> list[Path]:
     out.mkdir(parents=True, exist_ok=True)
     with zipfile.ZipFile(ms.skeleton_path()) as z:
@@ -415,6 +442,9 @@ def build_all(out: Path) -> list[Path]:
         for title, body in emp["docs"]:
             b = StressBuilder(skel, emp)
             data = b.build2(title, body, **opts)
+            if title == "농업인 디지털 역량 교육 결과 보고":
+                data = add_footnote(data, "수료율 76%", "수료율은 전 과정 출석률 80% 이상인 교육생 비율",
+                                    after="수료율 76%")
             if title == "2027년 스마트농업 기술보급 추진계획":
                 data = add_figure(data, "□ 세부 추진 과제", "<그림 1> 스마트농업 기술보급 추진체계")
             name = f"{emp['author']}_{re.sub(r'[^0-9A-Za-z가-힣]+', '_', title).strip('_')}.hwpx"

@@ -675,3 +675,105 @@ def test_rewrite_part_with_mock_api():
     out = rewrite_part(prof, blocks, 1, 3, "더 짧게", client=client)
     assert [b.text for b in out] == ["추진 배경", "새로 쓴 핵심 내용"]
     assert "[2]~[3]" in sent[0] and "더 짧게" in sent[0] and "[3] (항목 2수준) 옛 내용" in sent[0]
+
+
+# ---------------------------------------------------------------- 팀 공유 · API 키 보관 · 각주
+def test_pack_export_import_and_library_dir(tmp_path):
+    from docmaster.store import read_pack
+    a = Library(tmp_path / "a")
+    a.add_documents("김보고", sorted(SAMPLES.glob("김보고_*.hwpx")))
+    pack = a.export_pack("김보고", tmp_path / "김보고")                  # 확장자 자동
+    assert pack.suffix == ".dmpack"
+    files, manifest = read_pack(pack)
+    assert manifest["employee"] == "김보고" and len(files) == 3 and manifest["summary"]["doc_count"] == 3
+    b = Library(tmp_path / "b")
+    who, errs = b.import_pack(pack)
+    assert (who, errs) == ("김보고", []) and len(b.documents("김보고")) == 3
+    assert b.import_pack(pack)[1] == [] and len(b.documents("김보고")) == 3   # 다시 넣어도 중복 없음
+    # 팀 공유 폴더: 보관함만 옮기고 개인 설정(config.json)은 이 PC에
+    shared = tmp_path / "공유드라이브" / "문서의달인"
+    b.set_library_dir(shared)
+    assert b.employees() == [] and (b.home / "config.json").exists()
+    b.import_pack(pack)
+    assert (shared / "김보고").is_dir() and Library(tmp_path / "b").emp_dir == shared   # 다시 열어도 유지
+    b.set_library_dir(None)
+    assert b.emp_dir == b.home / "employees" and b.employees() == ["김보고"]
+
+
+def test_pack_rejects_unsafe_entries(tmp_path):
+    from docmaster.store import read_pack
+    bad = tmp_path / "bad.dmpack"
+    with zipfile.ZipFile(bad, "w") as z:
+        z.writestr("manifest.json", json.dumps({"format": "docmaster-pack", "employee": "../../밖"}))
+        z.writestr("../../evil.hwpx", b"x")
+        z.writestr("docs/../../evil2.hwpx", b"x")
+        z.writestr("docs/script.exe", b"x")
+        z.writestr("docs/정상.hwpx", (SAMPLES / sorted(p.name for p in SAMPLES.glob("김보고_*.hwpx"))[0]).read_bytes())
+    files, _ = read_pack(bad)
+    assert list(files) == ["정상.hwpx"]
+    lib = Library(tmp_path / "lib")
+    who, errs = lib.import_pack(bad)
+    assert "/" not in who and ".." not in who and errs == []
+    assert all(p.resolve().is_relative_to(lib.emp_dir.resolve()) for p in lib.emp_dir.rglob("*"))
+    notpack = tmp_path / "x.dmpack"
+    notpack.write_bytes(b"not zip")
+    with pytest.raises(ValueError):
+        read_pack(notpack)
+
+
+def test_api_key_store_and_migration(tmp_path, monkeypatch):
+    import keyring
+    import keyring.backend
+    from keyring.backends import fail
+    from docmaster import keystore
+
+    class Mem(keyring.backend.KeyringBackend):
+        priority = 1
+
+        def __init__(self):
+            self.d = {}
+
+        def set_password(self, s, u, p):
+            self.d[(s, u)] = p
+
+        def get_password(self, s, u):
+            return self.d.get((s, u))
+
+        def delete_password(self, s, u):
+            self.d.pop((s, u), None)
+
+    monkeypatch.delenv("ANTHROPIC_API_KEY", raising=False)
+    old = keyring.get_keyring()
+    try:
+        keyring.set_keyring(fail.Keyring())                     # 안전한 저장소가 없는 PC
+        lib = Library(tmp_path)
+        assert keystore.set_api_key(lib, "sk-ant-old") == "설정 파일" and lib.config()["api_key"] == "sk-ant-old"
+        mem = Mem()
+        keyring.set_keyring(mem)                                # 저장소가 생기면 옮기고 파일에서 지운다
+        assert keystore.migrate(lib) and "api_key" not in lib.config()
+        assert keystore.get_api_key(lib) == "sk-ant-old" and mem.d[(keystore.SERVICE, keystore.ACCOUNT)] == "sk-ant-old"
+        assert keystore.set_api_key(lib, "sk-ant-new") != "설정 파일" and keystore.get_api_key(lib) == "sk-ant-new"
+        assert "sk-ant" not in (tmp_path / "config.json").read_text(encoding="utf-8")
+        keystore.set_api_key(lib, "")                            # 지우기
+        assert keystore.get_api_key(lib) is None
+    finally:
+        keyring.set_keyring(old)
+
+
+def test_footnotes(stress, tmp_path):
+    import re
+    from docmaster.drafter import blocks_from_json
+    choi = stress["최정리"]
+    d = next(d for d in choi.docs if d.stats["footnotes"])
+    assert any(p.footnotes for p in d.paragraphs) and choi.summary["footnotes"]["per_doc"] == 0.5
+    assert any("[^(각주 내용)]" in b.text for b in make_blocks(choi, "template", base=d))
+    draft = blocks_from_json({"title": "각주", "meta": "", "blocks": [
+        {"kind": "item", "level": 2, "text": "**수료율 80%**[^출석률 80% 이상 비율] 달성[^2027년 기준]", "rows": []},
+        {"kind": "table", "level": 1, "text": "", "rows": [["구분[^표 안 각주는 뺌]", "값"], ["가", "1건"]]}]})
+    for prof, base in [(choi, d), (profiles()["김보고"], None)]:      # 각주 원형이 있는 직원 / 없는 직원
+        texts(render(prof, draft, base), tmp_path)
+        sec = _section_xml(tmp_path)
+        assert re.findall(r'<hp:footNote number="(\d+)"', sec) == ["1", "2"]
+        assert "출석률 80% 이상 비율" in sec and "[^" not in sec and "표 안 각주는 뺌" not in sec
+        before = re.sub(r"<[^>]+>", "", re.sub(r"<hp:secPr.*?</hp:secPr>", "", sec[:sec.find('<hp:footNote number="1"')], flags=re.S))
+        assert before.endswith("수료율 80%")                              # 각주는 그 낱말 바로 뒤

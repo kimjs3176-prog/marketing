@@ -88,6 +88,9 @@ def style_brief(profile: EmployeeProfile, include_examples: bool = True) -> str:
     if any(p.role == "label" for p in rep.paragraphs):
         lines.append("[공문 형식] 기관명·수신·제목·붙임·발신명의 줄은 프로그램이 원본 양식대로 넣습니다. title 에 제목만, "
                      "blocks 에는 본문(1. 가. 1) 가) 수준)만 쓰고 '붙임'·'끝.' 문구는 쓰지 마세요.")
+    fns = profile.summary.get("footnotes", {}).get("per_doc", 0)
+    lines.append("[각주] " + (f"문서당 평균 {fns}개 — 출처·정의는 문장 뒤 [^각주 내용] 으로 각주를 다세요" if fns >= 0.5 else
+                              "거의 쓰지 않음 — 출처는 ※ 참고 문단이나 괄호로 쓰고 [^ ] 각주는 쓰지 마세요"))
     figs = profile.summary.get("figures", {}).get("per_doc", 0)
     lines.append(f"[그림] 문서당 평균 {figs}개" + (" — 도식·사진 자리는 kind=figure 로 표시" if figs >= 0.5 else
                                               " — 그림은 거의 쓰지 않음, figure 블록을 쓰지 마세요"))
