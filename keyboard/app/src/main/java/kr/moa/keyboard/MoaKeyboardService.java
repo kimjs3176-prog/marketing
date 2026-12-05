@@ -268,6 +268,7 @@ public final class MoaKeyboardService extends InputMethodService
         shift = 0;
         autoShifted = false;
         updateHwMode();
+        maybeCheckUpdate();
 
         showKeyboard();
         updateEnterKey(info);
@@ -1189,9 +1190,42 @@ public final class MoaKeyboardService extends InputMethodService
         updateHwStatus();
     }
 
+    /** 가운데 안내: 외장 키보드 언어 표시, 아니면 새 버전 알림 */
     private void updateHwStatus() {
         if (toolbar == null) return;
-        toolbar.setStatus(hwMode ? (korean ? "한국어" : "English") + "  ·  한/영 키 또는 Shift+Space 로 바꾸기" : null);
+        if (hwMode) {
+            toolbar.setStatus((korean ? "한국어" : "English") + "  ·  한/영 키 또는 Shift+Space 로 바꾸기", false);
+            return;
+        }
+        Updater.Release r = prefs.getBoolean(Prefs.AUTO_UPDATE, true) ? Updater.remembered(this) : null;
+        toolbar.setStatus(r == null ? null : "새 버전 " + r.version + " · 눌러서 업데이트", r != null);
+    }
+
+    /** 하루 한 번 새 버전을 확인한다(작업 스레드) */
+    private void maybeCheckUpdate() {
+        if (!prefs.getBoolean(Prefs.AUTO_UPDATE, true)) return;
+        long last = prefs.getLong(Prefs.UPDATE_CHECKED, 0);
+        if (System.currentTimeMillis() - last < Updater.CHECK_EVERY_MS) return;
+        prefs.edit().putLong(Prefs.UPDATE_CHECKED, System.currentTimeMillis()).apply();
+        worker.execute(() -> {
+            try {
+                Updater.checkAndRemember(this);
+                main.post(this::updateHwStatus);
+            } catch (Exception ignored) {
+                // 인터넷이 없으면 다음에 다시
+            }
+        });
+    }
+
+    @Override
+    public void onStatusTap() {
+        if (hwMode) return;
+        commitComposing();
+        requestHideSelf(0);
+        android.content.Intent i = new android.content.Intent(this, SettingsActivity.class);
+        i.putExtra(SettingsActivity.EXTRA_UPDATE, true);
+        i.addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK);
+        startActivity(i);
     }
 
     private static final String HW_JAMO = "ㅁㅠㅊㅇㄷㄹㅎㅗㅑㅓㅏㅣㅡㅜㅐㅔㅂㄱㄴㅅㅕㅍㅈㅌㅛㅋ";   // a~z

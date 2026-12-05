@@ -24,6 +24,14 @@ import android.widget.TextView;
 /** 앱 아이콘을 누르면 열리는 설정 화면 */
 public final class SettingsActivity extends Activity {
 
+    /** 키보드의 '새 버전' 알림을 눌러 열었을 때: 바로 업데이트 시작 */
+    public static final String EXTRA_UPDATE = "update";
+
+    private TextView updateStatus;
+    private Button updateButton;
+    private Updater.Release found;
+    private boolean installing;
+
     private SharedPreferences prefs;
     private TextView step1Status, step2Status;
 
@@ -130,6 +138,16 @@ public final class SettingsActivity extends Activity {
         toggle(body, "영문 첫 글자 자동 대문자", null, Prefs.AUTO_CAP, true);
         toggle(body, "스페이스 두 번 → 마침표", "스페이스를 두 번 누르면 ‘. ’ 을 넣습니다", Prefs.DOUBLE_SPACE, true);
 
+        section(body, "업데이트");
+        updateStatus = note(body, "지금 버전: " + Updater.currentVersion(this));
+        toggle(body, "새 버전 자동 확인", "하루 한 번 새 버전이 있는지 보고, 있으면 키보드 위 줄에 알려 줍니다. 설치할 때는 확인을 한 번 누릅니다(익힌 단어·설정은 그대로)",
+                Prefs.AUTO_UPDATE, true);
+        updateButton = button(body, "지금 새 버전 확인");
+        updateButton.setOnClickListener(v -> {
+            if (found != null) startUpdate(found);
+            else checkUpdate(false);
+        });
+
         section(body, "사용 팁");
         note(body, "• 키를 길게 누르면 오른쪽 위에 작게 보이는 숫자·기호가 입력됩니다.\n"
                 + "• 스페이스 바를 누른 채 좌우로 밀면 커서가 움직입니다.\n"
@@ -143,6 +161,70 @@ public final class SettingsActivity extends Activity {
         note(body, "단어 사전: wordfreq 3.1.1 (Robyn Speer) 영어·한국어 빈도 목록, CC BY-SA 4.0");
 
         setContentView(scroll);
+        if (getIntent().getBooleanExtra(EXTRA_UPDATE, false)) {
+            scroll.post(() -> scroll.fullScroll(View.FOCUS_DOWN));
+            checkUpdate(true);
+        }
+    }
+
+    // ───────────────────────── 업데이트 ─────────────────────────
+
+    private void checkUpdate(boolean installIfFound) {
+        updateStatus.setText("새 버전을 확인하는 중…");
+        updateButton.setEnabled(false);
+        new Thread(() -> {
+            try {
+                Updater.Release r = Updater.checkAndRemember(this);
+                runOnUiThread(() -> {
+                    found = r;
+                    updateButton.setEnabled(true);
+                    if (r == null) {
+                        updateStatus.setText("지금 버전 " + Updater.currentVersion(this) + " 이 최신입니다.");
+                        updateButton.setText("지금 새 버전 확인");
+                    } else {
+                        updateStatus.setText("새 버전 " + r.version + " 이 있습니다. (지금 " + Updater.currentVersion(this) + ")");
+                        updateButton.setText("새 버전 " + r.version + " 설치");
+                        if (installIfFound) startUpdate(r);
+                    }
+                });
+            } catch (Exception e) {
+                runOnUiThread(() -> {
+                    updateButton.setEnabled(true);
+                    updateStatus.setText("확인하지 못했습니다. 인터넷 연결을 확인해 주세요.");
+                });
+            }
+        }).start();
+    }
+
+    private void startUpdate(Updater.Release r) {
+        if (installing) return;
+        if (!getPackageManager().canRequestPackageInstalls()) {
+            android.widget.Toast.makeText(this, "‘이 출처의 앱 설치 허용’을 켠 뒤 돌아와서 다시 눌러 주세요",
+                    android.widget.Toast.LENGTH_LONG).show();
+            startActivity(new Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
+                    android.net.Uri.parse("package:" + getPackageName())));
+            return;
+        }
+        installing = true;
+        updateButton.setEnabled(false);
+        updateStatus.setText("새 버전 " + r.version + " 내려받는 중…");
+        new Thread(() -> Updater.install(this, r, new Updater.Progress() {
+            @Override
+            public void onProgress(int percent) {
+                runOnUiThread(() -> updateStatus.setText(percent < 0 ? "내려받는 중…"
+                        : percent >= 100 ? "설치 준비 중… 확인 창이 뜨면 ‘업데이트’를 누르세요"
+                        : "새 버전 " + r.version + " 내려받는 중… " + percent + "%"));
+            }
+
+            @Override
+            public void onError(String message) {
+                runOnUiThread(() -> {
+                    installing = false;
+                    updateButton.setEnabled(true);
+                    updateStatus.setText("업데이트하지 못했습니다: " + message);
+                });
+            }
+        })).start();
     }
 
     @Override

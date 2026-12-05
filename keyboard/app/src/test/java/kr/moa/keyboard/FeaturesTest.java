@@ -70,4 +70,19 @@ public class FeaturesTest {
             }
         }
     }
+
+    @Test
+    public void updaterPicksNewestKeyboardRelease() throws Exception {
+        assertTrue(Updater.compareVersions("1.10", "1.9") > 0);
+        assertEquals(0, Updater.compareVersions("1.7", "1.7.0"));
+        String json = "[" 
+                + "{\"tag_name\":\"keyboard-v1.8\",\"draft\":false,\"prerelease\":true,\"assets\":[{\"name\":\"moa-keyboard.apk\",\"browser_download_url\":\"u18\"}]},"
+                + "{\"tag_name\":\"keyboard-v1.7\",\"assets\":[{\"name\":\"moa-keyboard.apk\",\"browser_download_url\":\"u17\"}]},"
+                + "{\"tag_name\":\"other-v9\",\"assets\":[{\"name\":\"x.apk\",\"browser_download_url\":\"x\"}]},"
+                + "{\"tag_name\":\"keyboard-v1.6\",\"assets\":[]}]";
+        Updater.Release r = Updater.pickNewest(json, "1.6");
+        assertEquals("1.7", r.version);
+        assertEquals("u17", r.apkUrl);
+        assertEquals(null, Updater.pickNewest(json, "1.7"));
+    }
 }

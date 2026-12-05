@@ -39,7 +39,11 @@ public final class Prefs {
     public static final String FLOATING = "floating";             // 떠 있는 작은 자판
     public static final String FLOAT_X = "float_x";               // 떠 있는 자판 위치(0~1)
     public static final String FLOAT_Y = "float_y";
-    public static final String HW_BAR = "hw_bar";                 // 외장 키보드: 화면 자판 대신 막대만
+    public static final String HW_BAR = "hw_bar";
+    public static final String AUTO_UPDATE = "auto_update";       // 하루 한 번 새 버전 확인
+    public static final String UPDATE_CHECKED = "update_checked"; // 마지막 확인 시각
+    public static final String UPDATE_VERSION = "update_version"; // 찾은 새 버전 ("" = 없음)
+    public static final String UPDATE_URL = "update_url";                 // 외장 키보드: 화면 자판 대신 막대만
 
     private Prefs() {
     }

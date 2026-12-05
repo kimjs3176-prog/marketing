@@ -17,6 +17,9 @@ public final class ToolbarView extends View {
 
         /** 최근 복사한 글 버튼을 누름 */
         void onClipChip();
+
+        /** 가운데 안내(새 버전 알림)를 누름 */
+        void onStatusTap();
     }
 
     private static final int[] LEFT = {Icons.EMOJI, Icons.CLIPBOARD, Icons.EDIT};
@@ -37,10 +40,19 @@ public final class ToolbarView extends View {
     private final Paint text = new Paint(Paint.ANTI_ALIAS_FLAG);
     private String status;         // 외장 키보드: 지금 언어 안내 (null 이면 숨김)
     private boolean floatOn;       // 떠 있는 자판 켜짐 (아이콘 강조)
+    private boolean statusTappable;   // 눌러서 동작하는 안내(새 버전)
+    private final android.graphics.RectF statusRect = new android.graphics.RectF();
+    private boolean statusPressed;
 
     /** 외장 키보드를 쓸 때 가운데에 보여 줄 안내 */
     public void setStatus(String s) {
+        setStatus(s, false);
+    }
+
+    /** tappable 이면 강조색으로 그리고 누르면 onStatusTap */
+    public void setStatus(String s, boolean tappable) {
         status = s;
+        statusTappable = tappable;
         invalidate();
     }
 
@@ -124,13 +136,20 @@ public final class ToolbarView extends View {
         }
         float l = pad + LEFT.length * s + 8 * dp, r = getWidth() - pad - RIGHT.length * s - 8 * dp;
         drawClipChip(c, l, r, cy);
+        statusRect.setEmpty();
         if (chipRect.isEmpty() && status != null && active == 0) {
             text.setTypeface(android.graphics.Typeface.DEFAULT_BOLD);
             text.setTextSize(15 * dp);
             text.setTextAlign(Paint.Align.CENTER);
-            text.setColor(theme.subText);
-            String shown = android.text.TextUtils.ellipsize(status, new android.text.TextPaint(text), r - l,
+            String shown = android.text.TextUtils.ellipsize(status, new android.text.TextPaint(text), r - l - 24 * dp,
                     android.text.TextUtils.TruncateAt.END).toString();
+            if (statusTappable) {
+                float w = text.measureText(shown) + 24 * dp, h = 32 * dp, cx = (l + r) / 2f;
+                statusRect.set(cx - w / 2f, cy - h / 2f, cx + w / 2f, cy + h / 2f);
+                fill.setColor(statusPressed ? theme.keyPressed : theme.key);
+                c.drawRoundRect(statusRect, h / 2f, h / 2f, fill);
+            }
+            text.setColor(statusTappable ? theme.accent : theme.subText);
             Paint.FontMetrics fm = text.getFontMetrics();
             c.drawText(shown, (l + r) / 2f, cy - (fm.ascent + fm.descent) / 2f, text);
         }
@@ -241,6 +260,23 @@ public final class ToolbarView extends View {
                     return true;
                 default:
                     return true;
+            }
+        }
+        if (!statusRect.isEmpty() && (statusPressed || e.getActionMasked() == MotionEvent.ACTION_DOWN)) {
+            boolean inside = statusRect.contains(e.getX(), e.getY());
+            int a = e.getActionMasked();
+            if (a == MotionEvent.ACTION_DOWN && inside) {
+                statusPressed = true;
+                invalidate();
+                return true;
+            }
+            if (statusPressed) {
+                if (a == MotionEvent.ACTION_UP || a == MotionEvent.ACTION_CANCEL) {
+                    statusPressed = false;
+                    invalidate();
+                    if (a == MotionEvent.ACTION_UP && inside && listener != null) listener.onStatusTap();
+                }
+                return true;
             }
         }
         switch (e.getActionMasked()) {
