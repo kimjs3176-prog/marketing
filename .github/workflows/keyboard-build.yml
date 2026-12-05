@@ -1,0 +1,57 @@
+name: 모아 키보드 안드로이드 빌드
+
+on:
+  push:
+    paths:
+      - "keyboard/**"
+      - ".github/workflows/keyboard-build.yml"
+    tags:
+      - "keyboard-v*"
+  pull_request:
+    paths:
+      - "keyboard/**"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: keyboard
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+          cache: gradle
+
+      - name: 한글 조합 테스트 + APK 빌드
+        run: |
+          chmod +x gradlew
+          ./gradlew --no-daemon testReleaseUnitTest --tests 'kr.moa.keyboard.HangulComposerTest' assembleRelease
+          cp app/build/outputs/apk/release/app-release.apk moa-keyboard.apk
+
+      - name: 빌드 파일 올리기 (3일 보관)
+        if: github.event_name != 'pull_request'
+        # 빌드 파일(artifact)은 잠깐 받아 보는 용도 — 배포는 릴리스로 한다.
+        uses: actions/upload-artifact@v4
+        with:
+          name: moa-keyboard-apk
+          path: keyboard/moa-keyboard.apk
+          retention-days: 3
+
+      - name: 릴리스 (태그 keyboard-v* 푸시 시)
+        if: startsWith(github.ref, 'refs/tags/keyboard-v')
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if gh release view "${{ github.ref_name }}" > /dev/null 2>&1; then
+            gh release upload "${{ github.ref_name }}" moa-keyboard.apk --clobber
+          else
+            gh release create "${{ github.ref_name }}" moa-keyboard.apk --title "모아 키보드 ${{ github.ref_name }}" --notes "태블릿에서 moa-keyboard.apk 를 받아 설치하세요."
+          fi

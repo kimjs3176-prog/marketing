@@ -1,0 +1,58 @@
+plugins {
+    id 'com.android.application'
+}
+
+android {
+    namespace 'kr.moa.keyboard'
+    compileSdk 35
+
+    defaultConfig {
+        applicationId 'kr.moa.keyboard'
+        minSdk 26
+        targetSdk 35
+        versionCode 1
+        versionName '1.0'
+    }
+
+    // 같은 키로 서명해야 새 버전을 덮어 설치(업데이트)할 수 있다.
+    // keystore/moa-keyboard.jks 는 이 키보드 전용 서명 키다(비밀번호는 아래에 그대로 둠 — 개인 설치용).
+    signingConfigs {
+        moa {
+            storeFile file('../keystore/moa-keyboard.jks')
+            storePassword 'moakeyboard'
+            keyAlias 'moa'
+            keyPassword 'moakeyboard'
+        }
+    }
+
+    buildTypes {
+        release {
+            minifyEnabled false
+            signingConfig signingConfigs.moa
+        }
+        debug {
+            signingConfig signingConfigs.moa
+        }
+    }
+
+    testOptions {
+        unitTests.includeAndroidResources = true
+        unitTests.all {
+            // 안드로이드 런타임 jar 를 미리 받아 둔 경우: ./gradlew test -ProboDir=/경로
+            if (project.hasProperty('roboDir')) {
+                systemProperty 'robolectric.offline', 'true'
+                systemProperty 'robolectric.dependency.dir', project.property('roboDir')
+            }
+        }
+    }
+
+    compileOptions {
+        sourceCompatibility JavaVersion.VERSION_17
+        targetCompatibility JavaVersion.VERSION_17
+    }
+}
+
+dependencies {
+    testImplementation 'junit:junit:4.13.2'
+    testImplementation 'org.robolectric:robolectric:4.14.1'
+}

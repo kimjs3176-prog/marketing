@@ -1,0 +1,168 @@
+package kr.moa.keyboard;
+
+import java.util.ArrayList;
+
+/**
+ * 두벌식 한글 조합기.
+ * 자판에서 들어온 호환 자모(ㄱ, ㅏ …)를 받아 음절로 조합한다.
+ * 백스페이스는 "자모 단위"로 지운다(각 → 가 → ㄱ).
+ */
+public final class HangulComposer {
+
+    static final String CHO = "ㄱㄲㄴㄷㄸㄹㅁㅂㅃㅅㅆㅇㅈㅉㅊㅋㅌㅍㅎ";
+    static final String JUNG = "ㅏㅐㅑㅒㅓㅔㅕㅖㅗㅘㅙㅚㅛㅜㅝㅞㅟㅠㅡㅢㅣ";
+    static final String JONG = "\0ㄱㄲㄳㄴㄵㄶㄷㄹㄺㄻㄼㄽㄾㄿㅀㅁㅂㅄㅅㅆㅇㅈㅊㅋㅌㅍㅎ";
+
+    /** 겹모음: a+b=c */
+    private static final String[] VOWEL_PAIRS = {
+            "ㅗㅏㅘ", "ㅗㅐㅙ", "ㅗㅣㅚ", "ㅜㅓㅝ", "ㅜㅔㅞ", "ㅜㅣㅟ", "ㅡㅣㅢ"
+    };
+    /** 겹받침: a+b=c */
+    private static final String[] JONG_PAIRS = {
+            "ㄱㅅㄳ", "ㄴㅈㄵ", "ㄴㅎㄶ", "ㄹㄱㄺ", "ㄹㅁㄻ", "ㄹㅂㄼ", "ㄹㅅㄽ",
+            "ㄹㅌㄾ", "ㄹㅍㄿ", "ㄹㅎㅀ", "ㅂㅅㅄ"
+    };
+
+    /** 조합 상태 한 단계 (0 = 없음) */
+    private static final class State {
+        final char cho, jung, jong;
+
+        State(char cho, char jung, char jong) {
+            this.cho = cho;
+            this.jung = jung;
+            this.jong = jong;
+        }
+    }
+
+    /** 현재 음절을 만들어 온 단계들. 백스페이스는 한 단계씩 되돌린다. */
+    private final ArrayList<State> stack = new ArrayList<>();
+
+    public static boolean isJamo(char c) {
+        return (c >= 'ㄱ' && c <= 'ㅣ');
+    }
+
+    public static boolean isVowel(char c) {
+        return JUNG.indexOf(c) >= 0;
+    }
+
+    public boolean isComposing() {
+        return !stack.isEmpty();
+    }
+
+    public void reset() {
+        stack.clear();
+    }
+
+    private State top() {
+        return stack.isEmpty() ? new State('\0', '\0', '\0') : stack.get(stack.size() - 1);
+    }
+
+    /** 지금 조합 중인 글자(없으면 "") */
+    public String composing() {
+        return render(top());
+    }
+
+    /**
+     * 자모 하나를 넣는다.
+     *
+     * @return 이번 입력으로 확정된 글자(없으면 "")
+     */
+    public String input(char c) {
+        State s = top();
+        if (!isJamo(c)) {
+            String done = render(s);
+            stack.clear();
+            return done;
+        }
+        if (isVowel(c)) {
+            if (s.cho == 0 && s.jung == 0) {               // 빈 상태
+                push(new State('\0', c, '\0'));
+                return "";
+            }
+            if (s.jong == 0) {
+                if (s.jung == 0) {                          // 초성만 있음
+                    push(new State(s.cho, c, '\0'));
+                    return "";
+                }
+                char v = combine(VOWEL_PAIRS, s.jung, c);   // 겹모음?
+                if (v != 0) {
+                    push(new State(s.cho, v, '\0'));
+                    return "";
+                }
+                String done = render(s);
+                stack.clear();
+                push(new State('\0', c, '\0'));
+                return done;
+            }
+            // 받침이 있는데 모음이 옴 → 받침(의 뒷부분)을 다음 글자 초성으로 넘긴다
+            char[] split = splitJong(s.jong);
+            String done = render(new State(s.cho, s.jung, split[0]));
+            stack.clear();
+            push(new State(split[1], '\0', '\0'));
+            push(new State(split[1], c, '\0'));
+            return done;
+        }
+
+        // 자음
+        if (s.cho == 0 && s.jung == 0) {
+            push(new State(c, '\0', '\0'));
+            return "";
+        }
+        if (s.cho != 0 && s.jung != 0) {
+            if (s.jong == 0) {
+                if (JONG.indexOf(c) > 0) {                   // 받침이 될 수 있는 자음
+                    push(new State(s.cho, s.jung, c));
+                    return "";
+                }
+            } else {
+                char j = combine(JONG_PAIRS, s.jong, c);     // 겹받침?
+                if (j != 0) {
+                    push(new State(s.cho, s.jung, j));
+                    return "";
+                }
+            }
+        }
+        String done = render(s);
+        stack.clear();
+        push(new State(c, '\0', '\0'));
+        return done;
+    }
+
+    /** 자모 단위로 한 단계 지운다. 지울 조합 글자가 없으면 false. */
+    public boolean backspace() {
+        if (stack.isEmpty()) return false;
+        stack.remove(stack.size() - 1);
+        return true;
+    }
+
+    private void push(State s) {
+        stack.add(s);
+    }
+
+    private static char combine(String[] pairs, char a, char b) {
+        for (String p : pairs) {
+            if (p.charAt(0) == a && p.charAt(1) == b) return p.charAt(2);
+        }
+        return 0;
+    }
+
+    /** 받침을 [남는 받침, 다음 초성]으로 나눈다 */
+    private static char[] splitJong(char jong) {
+        for (String p : JONG_PAIRS) {
+            if (p.charAt(2) == jong) return new char[]{p.charAt(0), p.charAt(1)};
+        }
+        return new char[]{'\0', jong};
+    }
+
+    private static String render(State s) {
+        if (s.cho != 0 && s.jung != 0) {
+            int ci = CHO.indexOf(s.cho);
+            int vi = JUNG.indexOf(s.jung);
+            int ji = s.jong == 0 ? 0 : JONG.indexOf(s.jong);
+            return String.valueOf((char) (0xAC00 + (ci * 21 + vi) * 28 + ji));
+        }
+        if (s.cho != 0) return String.valueOf(s.cho);
+        if (s.jung != 0) return String.valueOf(s.jung);
+        return "";
+    }
+}

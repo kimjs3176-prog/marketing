@@ -1,0 +1,199 @@
+package kr.moa.keyboard;
+
+import android.app.Activity;
+import android.content.Context;
+import android.content.Intent;
+import android.content.SharedPreferences;
+import android.graphics.Typeface;
+import android.os.Bundle;
+import android.provider.Settings;
+import android.util.TypedValue;
+import android.view.View;
+import android.view.ViewGroup;
+import android.view.inputmethod.InputMethodInfo;
+import android.view.inputmethod.InputMethodManager;
+import android.widget.Button;
+import android.widget.EditText;
+import android.widget.LinearLayout;
+import android.widget.RadioButton;
+import android.widget.RadioGroup;
+import android.widget.ScrollView;
+import android.widget.Switch;
+import android.widget.TextView;
+
+/** 앱 아이콘을 누르면 열리는 설정 화면 */
+public final class SettingsActivity extends Activity {
+
+    private SharedPreferences prefs;
+    private TextView step1Status, step2Status;
+
+    @Override
+    protected void onCreate(Bundle saved) {
+        super.onCreate(saved);
+        prefs = Prefs.get(this);
+
+        ScrollView scroll = new ScrollView(this);
+        LinearLayout col = new LinearLayout(this);
+        col.setOrientation(LinearLayout.VERTICAL);
+        int pad = px(24);
+        col.setPadding(pad, pad, pad, pad * 2);
+        scroll.addView(col);
+
+        // 가운데 정렬된 읽기 좋은 폭(태블릿)
+        LinearLayout.LayoutParams wrap = new LinearLayout.LayoutParams(
+                Math.min(px(720), getResources().getDisplayMetrics().widthPixels - pad * 2),
+                ViewGroup.LayoutParams.WRAP_CONTENT);
+        wrap.gravity = android.view.Gravity.CENTER_HORIZONTAL;
+        LinearLayout body = new LinearLayout(this);
+        body.setOrientation(LinearLayout.VERTICAL);
+        col.addView(body, wrap);
+
+        title(body, "모아 키보드", 28);
+        note(body, "태블릿용 한글·영문 키보드");
+
+        section(body, "시작하기");
+        step1Status = note(body, "");
+        Button b1 = button(body, "1단계 · 설정에서 ‘모아 키보드’ 켜기");
+        b1.setOnClickListener(v -> startActivity(new Intent(Settings.ACTION_INPUT_METHOD_SETTINGS)));
+        step2Status = note(body, "");
+        Button b2 = button(body, "2단계 · 사용할 키보드로 선택하기");
+        b2.setOnClickListener(v -> {
+            InputMethodManager imm = (InputMethodManager) getSystemService(Context.INPUT_METHOD_SERVICE);
+            imm.showInputMethodPicker();
+        });
+        EditText test = new EditText(this);
+        test.setHint("여기를 눌러 입력해 보세요");
+        test.setMinLines(2);
+        body.addView(test, lp(8));
+
+        section(body, "모양");
+        radio(body, "테마", Prefs.THEME, "system",
+                new String[]{"system", "light", "dark"},
+                new String[]{"시스템 설정 따르기", "밝게", "어둡게"});
+        radio(body, "키보드 높이", Prefs.HEIGHT, "normal",
+                new String[]{"small", "normal", "large"},
+                new String[]{"낮게", "보통", "높게"});
+        toggle(body, "숫자 줄 표시", "자판 맨 위에 1~0 줄을 둡니다", Prefs.NUMBER_ROW, true);
+
+        section(body, "입력");
+        toggle(body, "키 누를 때 진동", null, Prefs.VIBRATE, true);
+        toggle(body, "키 누를 때 소리", null, Prefs.SOUND, false);
+        toggle(body, "영문 첫 글자 자동 대문자", null, Prefs.AUTO_CAP, true);
+        toggle(body, "스페이스 두 번 → 마침표", "스페이스를 두 번 누르면 ‘. ’ 을 넣습니다", Prefs.DOUBLE_SPACE, true);
+
+        section(body, "사용 팁");
+        note(body, "• 키를 길게 누르면 오른쪽 위에 작게 보이는 숫자·기호가 입력됩니다.\n"
+                + "• 스페이스 바를 누른 채 좌우로 밀면 커서가 움직입니다.\n"
+                + "• 한/영 키로 언어를 바꾸고, 길게 누르면 다른 키보드로 바꿀 수 있습니다.\n"
+                + "• ⇧ 를 한 번 누르면 한 글자만, 두 번 누르면 계속 쌍자음·대문자로 입력됩니다.\n"
+                + "• 위쪽 도구 막대: 이모지, 클립보드(복사한 글 모음), 텍스트 편집(커서·선택·복사·붙여넣기), 설정, 키보드 숨기기.");
+
+        setContentView(scroll);
+    }
+
+    @Override
+    protected void onResume() {
+        super.onResume();
+        refreshStatus();
+    }
+
+    @Override
+    public void onWindowFocusChanged(boolean hasFocus) {
+        super.onWindowFocusChanged(hasFocus);
+        if (hasFocus) refreshStatus(); // 키보드 선택 창을 닫고 돌아왔을 때
+    }
+
+    private void refreshStatus() {
+        InputMethodManager imm = (InputMethodManager) getSystemService(Context.INPUT_METHOD_SERVICE);
+        boolean enabled = false;
+        for (InputMethodInfo info : imm.getEnabledInputMethodList()) {
+            if (info.getPackageName().equals(getPackageName())) enabled = true;
+        }
+        String def = Settings.Secure.getString(getContentResolver(), Settings.Secure.DEFAULT_INPUT_METHOD);
+        boolean selected = def != null && def.startsWith(getPackageName() + "/");
+        step1Status.setText(enabled ? "✅ 켜져 있습니다" : "⬜ 아직 켜지지 않았습니다");
+        step2Status.setText(selected ? "✅ 지금 모아 키보드를 쓰고 있습니다" : "⬜ 다른 키보드가 선택되어 있습니다");
+    }
+
+    // ───────────────────────── 화면 조각 ─────────────────────────
+
+    private int px(float dp) {
+        return (int) TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_DIP, dp, getResources().getDisplayMetrics());
+    }
+
+    private LinearLayout.LayoutParams lp(float topDp) {
+        LinearLayout.LayoutParams p = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        p.topMargin = px(topDp);
+        return p;
+    }
+
+    private void title(LinearLayout parent, String s, float sp) {
+        TextView t = new TextView(this);
+        t.setText(s);
+        t.setTextSize(TypedValue.COMPLEX_UNIT_SP, sp);
+        t.setTypeface(Typeface.DEFAULT_BOLD);
+        parent.addView(t, lp(0));
+    }
+
+    private void section(LinearLayout parent, String s) {
+        TextView t = new TextView(this);
+        t.setText(s);
+        t.setTextSize(TypedValue.COMPLEX_UNIT_SP, 15);
+        t.setTypeface(Typeface.DEFAULT_BOLD);
+        t.setTextColor(0xFF2F6FED);
+        parent.addView(t, lp(28));
+    }
+
+    private TextView note(LinearLayout parent, String s) {
+        TextView t = new TextView(this);
+        t.setText(s);
+        t.setTextSize(TypedValue.COMPLEX_UNIT_SP, 15);
+        t.setLineSpacing(0, 1.3f);
+        parent.addView(t, lp(6));
+        return t;
+    }
+
+    private Button button(LinearLayout parent, String s) {
+        Button b = new Button(this);
+        b.setText(s);
+        b.setAllCaps(false);
+        b.setTextSize(TypedValue.COMPLEX_UNIT_SP, 16);
+        parent.addView(b, lp(4));
+        return b;
+    }
+
+    private void toggle(LinearLayout parent, String label, String desc, String key, boolean def) {
+        Switch s = new Switch(this);
+        s.setText(desc == null ? label : label + "\n" + desc);
+        s.setTextSize(TypedValue.COMPLEX_UNIT_SP, 16);
+        s.setChecked(prefs.getBoolean(key, def));
+        s.setPadding(0, px(10), 0, px(10));
+        s.setOnCheckedChangeListener((v, on) -> prefs.edit().putBoolean(key, on).apply());
+        parent.addView(s, lp(2));
+    }
+
+    private void radio(LinearLayout parent, String label, String key, String def, String[] values, String[] labels) {
+        TextView t = new TextView(this);
+        t.setText(label);
+        t.setTextSize(TypedValue.COMPLEX_UNIT_SP, 16);
+        parent.addView(t, lp(12));
+        RadioGroup g = new RadioGroup(this);
+        g.setOrientation(RadioGroup.HORIZONTAL);
+        String cur = prefs.getString(key, def);
+        for (int i = 0; i < values.length; i++) {
+            RadioButton r = new RadioButton(this);
+            r.setId(View.generateViewId());
+            r.setText(labels[i]);
+            r.setTextSize(TypedValue.COMPLEX_UNIT_SP, 15);
+            r.setPadding(px(4), 0, px(20), 0);
+            final String value = values[i];
+            g.addView(r);
+            if (value.equals(cur)) r.setChecked(true);
+            r.setOnCheckedChangeListener((v, on) -> {
+                if (on) prefs.edit().putString(key, value).apply();
+            });
+        }
+        parent.addView(g, lp(2));
+    }
+}
