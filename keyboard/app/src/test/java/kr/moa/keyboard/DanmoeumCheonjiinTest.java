@@ -47,6 +47,8 @@ public class DanmoeumCheonjiinTest {
         assertEquals("야", dc("ㅇㅑ"));              // 모음은 그대로(두벌식)
         assertEquals("아아", dc("ㅇㅏㅇㅏ"));
         assertEquals("ㅏㅏ", dc("ㅏㅏ"));            // 단모음 규칙(ㅏㅏ→ㅑ)은 켜지지 않음
+        assertEquals("느낌", dc("ㄴㅡㄲㅣㅁ"));      // ㄲ 을 바로 친 것(길게 누르기·⇧)은 나누지 않음
+        assertEquals("비싸다", dc("ㅂㅣㅆㅏㄷㅏ"));
     }
 
     @Test
@@ -127,5 +129,20 @@ public class DanmoeumCheonjiinTest {
         assertEquals("가ㆍ", c.composing());
         c.backspace();
         assertEquals("가", c.composing());
+    }
+
+    @Test
+    public void doubleTapSplitAskedToDictionary() {
+        HangulComposer h = new HangulComposer();
+        h.setDoubleConsonant(true);
+        java.util.List<String> asked = new java.util.ArrayList<>();
+        h.setDoubleSplit((whole, split) -> {
+            asked.add(whole + "/" + split);
+            return whole.equals("느끼");
+        });
+        StringBuilder out = new StringBuilder();
+        for (char c : "ㄴㅡㄱㄱㅣㅁㅎㅏㄱㄱㅛ".toCharArray()) out.append(h.input(c));
+        assertEquals("느낌학교", out + h.composing());
+        assertEquals("[느끼/늑기, 하꾜/학교]", asked.toString());
     }
 }

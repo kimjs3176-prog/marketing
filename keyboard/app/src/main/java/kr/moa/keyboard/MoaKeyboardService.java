@@ -130,6 +130,7 @@ public final class MoaKeyboardService extends InputMethodService
         loadPinned();
         learnedResetSeen = prefs.getLong(Prefs.USER_WORDS_RESET, 0);
         worker.execute(this::loadDictionary);
+        hangul.setDoubleSplit(this::keepWholeDouble);
         if (clipboard != null) clipboard.addPrimaryClipChangedListener(clipListener);
     }
 
@@ -794,6 +795,17 @@ public final class MoaKeyboardService extends InputMethodService
         String pk = keys + Dictionary.keysOf(primary.text, korean);
         String ak = keys + Dictionary.keysOf(alt.text, korean);
         return !dict.hasPrefix(pk, korean) && dict.hasPrefix(ak, korean);
+    }
+
+    /** ㄱㄱ+모음: 쓰던 단어에 이어 사전에 있는 쪽을 고른다(학교 / 느끼). 모르면 나눈다 */
+    private boolean keepWholeDouble(String whole, String split) {
+        if (!dictReady) return false;
+        InputConnection ic = getCurrentInputConnection();
+        String w = ic == null ? null : currentWord(ic);
+        String before = w == null || w.isEmpty() ? "" : w.substring(0, w.length() - 1);   // 조합 중인 글자 빼고
+        boolean wOk = dict.hasPrefix(Dictionary.keysOf(before + whole, true), true);
+        boolean sOk = dict.hasPrefix(Dictionary.keysOf(before + split, true), true);
+        return wOk && !sOk;
     }
 
     // ───────────────────────── 단어 추천 · 자동 수정 ─────────────────────────

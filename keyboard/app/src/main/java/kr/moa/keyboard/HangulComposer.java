@@ -52,6 +52,30 @@ public final class HangulComposer {
         return danmoeum || doubleCons;
     }
 
+    /** 같은 자음 두 번으로 만든 쌍받침 뒤에 모음이 올 때, 어느 쪽으로 나눌지 정해 준다 */
+    public interface DoubleSplit {
+        /**
+         * @param whole 쌍자음을 통째로 넘긴 경우 (예: 느끼)
+         * @param split 둘로 나눈 경우 (예: 늑기)
+         * @return whole 쪽이 맞으면 true
+         */
+        boolean keepWhole(String whole, String split);
+    }
+
+    private DoubleSplit doubleSplit;
+
+    public void setDoubleSplit(DoubleSplit d) {
+        doubleSplit = d;
+    }
+
+    /** 지금 받침이 같은 자음 두 번(ㄱ+ㄱ)으로 만들어졌나. ㄲ 을 바로 친 것은 아니다 */
+    private boolean jongFromDoubleTap() {
+        if (!dc() || stack.size() < 2) return false;
+        State s = stack.get(stack.size() - 1), prev = stack.get(stack.size() - 2);
+        return prev.cho == s.cho && prev.jung == s.jung && prev.jong != 0
+                && combine(DOUBLE_JONG, prev.jong, prev.jong) == s.jong;
+    }
+
     /** 조합 상태 한 단계 (0 = 없음) */
     private static final class State {
         final char cho, jung, jong;
@@ -136,7 +160,14 @@ public final class HangulComposer {
                 return done;
             }
             // 받침이 있는데 모음이 옴 → 받침(의 뒷부분)을 다음 글자 초성으로 넘긴다
-            char[] split = splitJong(s.jong, dc());
+            boolean tapped = jongFromDoubleTap();
+            char[] split = splitJong(s.jong, tapped);
+            if (tapped && split[0] != 0 && doubleSplit != null) {
+                // 학교(ㄱ|ㄱ) 인지 느끼(ㄲ) 인지 사전으로 고른다
+                String whole = render(new State(s.cho, s.jung, '\0')) + render(new State(s.jong, c, '\0'));
+                String parts = render(new State(s.cho, s.jung, split[0])) + render(new State(split[1], c, '\0'));
+                if (doubleSplit.keepWhole(whole, parts)) split = new char[]{'\0', s.jong};
+            }
             String done = render(new State(s.cho, s.jung, split[0]));
             stack.clear();
             push(new State(split[1], '\0', '\0'));
@@ -200,7 +231,7 @@ public final class HangulComposer {
         for (String p : JONG_PAIRS) {
             if (p.charAt(2) == jong) return new char[]{p.charAt(0), p.charAt(1)};
         }
-        if (danmoeum) {   // 옷 + ㅅ + ㅗ → 옷소
+        if (danmoeum) {   // 같은 자음 두 번으로 만든 쌍받침: 옷 + ㅅ + ㅗ → 옷소
             for (String p : DOUBLE_JONG) {
                 if (p.charAt(2) == jong) return new char[]{p.charAt(0), p.charAt(1)};
             }
