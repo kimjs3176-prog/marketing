@@ -239,6 +239,24 @@ public final class HangulComposer {
         return new char[]{'\0', jong};
     }
 
+    /**
+     * 받침 X 뒤에 초성 X 를 치고 모음 v 가 올 때(예: 늑 + ㄱ + ㅣ)의 두 가지 읽기.
+     * 같은 자음 두 번을 쌍자음으로 친 것일 수 있다(느 + 끼).
+     *
+     * @return {나눈 것(늑기), 쌍자음(느끼), 받침 뺀 앞 글자(느)}. 해당 없으면 null
+     */
+    public static String[] doubleReadings(char prev, char cho, char v) {
+        if (prev < 0xAC00 || prev > 0xD7A3 || !isVowel(v)) return null;
+        int idx = prev - 0xAC00, ji = idx % 28;
+        if (ji == 0 || JONG.charAt(ji) != cho) return null;
+        char dbl = combine(DOUBLE_CONS, cho, cho);
+        if (dbl == 0) return null;
+        String bare = String.valueOf((char) (prev - ji));
+        String next = render(new State(cho, v, '\0'));
+        String dnext = render(new State(dbl, v, '\0'));
+        return new String[]{prev + next, bare + dnext, bare};
+    }
+
     private static String render(State s) {
         if (s.cho != 0 && s.jung != 0) {
             int ci = CHO.indexOf(s.cho);

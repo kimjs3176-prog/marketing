@@ -579,6 +579,10 @@ public final class MoaKeyboardService extends InputMethodService
         InputConnection ic = getCurrentInputConnection();
         if (ic == null || s == null) return;
         if (korean && !symbols && s.length() == 1 && HangulComposer.isJamo(s.charAt(0))) {
+            if (HangulComposer.isVowel(s.charAt(0)) && fixDoubleTap(ic, s.charAt(0))) {
+                updateShiftAfterType();
+                return;
+            }
             String done = hangul.input(s.charAt(0));
             ic.beginBatchEdit();
             if (!done.isEmpty()) ic.commitText(done, 1);
@@ -589,6 +593,10 @@ public final class MoaKeyboardService extends InputMethodService
             commitComposing();
             ic.commitText(s, 1);
         }
+        updateShiftAfterType();
+    }
+
+    private void updateShiftAfterType() {
         if (shift == 1 && keyboard != null && keyboard.isShiftHeld()) {
             shiftChorded = true;   // ⇧ 를 누른 채 치는 중: 뗄 때까지 유지
         } else if (shift == 1) {
@@ -597,6 +605,40 @@ public final class MoaKeyboardService extends InputMethodService
             refresh(false);
         }
         updateAutoShift();
+    }
+
+    /**
+     * 같은 자음을 두 번 쳐서 쌍자음을 쓰려 한 경우를 바로잡는다: 늑 + ㄱ + ㅣ → 느끼.
+     * 나눈 쪽(늑기)이 말이 안 되고 쌍자음 쪽(느끼)이 사전에 있을 때만. (오타 자동 수정이 켜져 있을 때)
+     */
+    private boolean fixDoubleTap(InputConnection ic, char v) {
+        if (!autocorrectOn || !dictReady || !fieldSuggest || Layouts.KO_CHEONJIIN.equals(koLayout)) return false;
+        String comp = hangul.composing();
+        if (comp.length() != 1 || HangulComposer.CHO.indexOf(comp.charAt(0)) < 0) return false;
+        CharSequence b = ic.getTextBeforeCursor(40, 0);
+        if (b == null || b.length() < 2 || b.charAt(b.length() - 1) != comp.charAt(0)) return false;
+        String[] r = HangulComposer.doubleReadings(b.charAt(b.length() - 2), comp.charAt(0), v);
+        if (r == null) return false;
+        int i = b.length() - 2;
+        while (i > 0 && Character.isLetter(b.charAt(i - 1))) i--;
+        String head = b.subSequence(i, b.length() - 2).toString();
+        if (dict.hasPrefix(Dictionary.keysOf(head + r[0], true), true)
+                || !dict.hasPrefix(Dictionary.keysOf(head + r[1], true), true)) return false;
+        ic.beginBatchEdit();
+        ic.setComposingText("", 1);
+        ic.deleteSurroundingText(1, 0);
+        ic.commitText(r[2], 1);
+        hangul.reset();
+        hangul.input(doubleOf(comp.charAt(0)));
+        hangul.input(v);
+        ic.setComposingText(hangul.composing(), 1);
+        ic.endBatchEdit();
+        return true;
+    }
+
+    private static char doubleOf(char c) {
+        int i = "ㄱㄷㅂㅅㅈ".indexOf(c);
+        return i < 0 ? c : "ㄲㄸㅃㅆㅉ".charAt(i);
     }
 
     @Override

@@ -80,4 +80,14 @@ public class HangulComposerTest {
         h.backspace();
         assertEquals("ㄴ", h.composing());
     }
+
+    @org.junit.Test
+    public void doubleReadings() {
+        org.junit.Assert.assertEquals("[늑기, 느끼, 느]",
+                java.util.Arrays.toString(HangulComposer.doubleReadings('늑', 'ㄱ', 'ㅣ')));
+        org.junit.Assert.assertEquals("[압바, 아빠, 아]",
+                java.util.Arrays.toString(HangulComposer.doubleReadings('압', 'ㅂ', 'ㅏ')));
+        org.junit.Assert.assertNull(HangulComposer.doubleReadings('느', 'ㄱ', 'ㅣ'));
+        org.junit.Assert.assertNull(HangulComposer.doubleReadings('안', 'ㄴ', 'ㅏ'));   // ㄴ 은 쌍자음 없음
+    }
 }
