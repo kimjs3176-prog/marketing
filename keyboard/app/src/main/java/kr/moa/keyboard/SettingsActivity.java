@@ -81,6 +81,8 @@ public final class SettingsActivity extends Activity {
                 new String[]{"small", "normal", "large"},
                 new String[]{"낮게", "보통", "높게"});
         toggle(body, "숫자 줄 표시", "자판 맨 위에 1~0 줄을 둡니다", Prefs.NUMBER_ROW, true);
+        toggle(body, "영문 자판에 한글 표시", "영문 키 오른쪽 아래에 같은 자리 한글 자모를 작게 보여 줍니다",
+                Prefs.KO_ON_EN, true);
 
         section(body, "입력");
         toggle(body, "키 누를 때 진동", null, Prefs.VIBRATE, true);

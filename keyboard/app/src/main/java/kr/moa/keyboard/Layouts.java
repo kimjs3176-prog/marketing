@@ -56,6 +56,12 @@ public final class Layouts {
 
     public static List<List<Key>> build(boolean korean, String koLayout, boolean shifted, boolean symbols,
                                         int symPage, boolean numberRow, int field) {
+        return build(korean, koLayout, shifted, symbols, symPage, numberRow, field, true);
+    }
+
+    /** @param koOnEnglish 영문 자판 키에 같은 자리 두벌식 자모를 작게 표시 */
+    public static List<List<Key>> build(boolean korean, String koLayout, boolean shifted, boolean symbols,
+                                        int symPage, boolean numberRow, int field, boolean koOnEnglish) {
         List<List<Key>> rows = new ArrayList<>();
         if (symbols) {
             rows.add(numberRow());
@@ -116,8 +122,25 @@ public final class Layouts {
         r3.add(Key.fn(Key.SHIFT, null, 1.25f));
         rows.add(r3);
 
+        if (!korean && koOnEnglish) {
+            int base = numberRow ? 1 : 0;
+            addSub(rows.get(base), KO_R1);
+            addSub(rows.get(base + 1), KO_R2);
+            addSub(rows.get(base + 2), KO_R3);
+        }
+
         rows.add(bottomRow("!#1", korean, field));
         return rows;
+    }
+
+    /** 줄의 글자 키에 차례로 한글 자모를 붙인다(기능 키·여백·, . 는 건너뜀) */
+    private static void addSub(List<Key> row, String jamo) {
+        int i = 0;
+        for (Key k : row) {
+            if (k.code != Key.TEXT || i >= jamo.length()) continue;
+            if (!Character.isLetter(k.label.charAt(0))) continue;
+            k.sub = String.valueOf(jamo.charAt(i++));
+        }
     }
 
     /** 단모음: 모음 6개만, 같은 키 두 번으로 ㅑㅕㅛㅠ·쌍자음 */

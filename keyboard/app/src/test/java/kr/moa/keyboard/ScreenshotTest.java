@@ -66,7 +66,7 @@ public class ScreenshotTest {
     public void render() throws Exception {
         shot("ko-light", KbTheme.LIGHT, true, false, false, 0, null);
         shot("ko-shift-dark", KbTheme.DARK, true, true, false, 1, "완료");
-        shot("en-light", KbTheme.LIGHT, false, true, false, 2, null);
+        shot("en-light", KbTheme.LIGHT, false, false, false, 0, null);
         shot("sym-dark", KbTheme.DARK, true, false, true, 0, null);
         shot("danmoeum-light", KbTheme.LIGHT, true, Layouts.KO_DANMOEUM, false, false, 0, null);
         shot("cheonjiin-light", KbTheme.LIGHT, true, Layouts.KO_CHEONJIIN, false, false, 0, null);

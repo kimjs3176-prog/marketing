@@ -25,6 +25,9 @@ public final class Key {
     public final float width;   // 단위 폭
     public final boolean func;  // 기능 키 색으로 그림
 
+    /** 영문 키에 작게 보여 줄 같은 자리 한글 자모 (없으면 null) */
+    public String sub;
+
     // 화면 좌표(KeyboardView 가 채움)
     public float x, y, w, h;
 

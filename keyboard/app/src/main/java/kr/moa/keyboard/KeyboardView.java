@@ -239,6 +239,14 @@ public final class KeyboardView extends View {
             float hy = k.y + 4 * dp + rowHeight * 0.25f;
             c.drawText(k.hint, hx, hy, text);
         }
+        if (k.sub != null) {   // 영문 키의 같은 자리 한글 (오른쪽 아래)
+            text.setTypeface(Typeface.DEFAULT);
+            text.setTextSize(rowHeight * 0.27f);
+            text.setColor(theme.subText);
+            float sx = cx + (k.w / 2f) - 3 * dp - rowHeight * 0.21f;
+            float sy = k.y + k.h - 4 * dp - rowHeight * 0.12f;
+            c.drawText(k.sub, sx, sy, text);
+        }
     }
 
     private void drawText(Canvas c, String s, float cx, float cy, float size, int color, boolean bold) {

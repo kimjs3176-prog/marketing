@@ -56,6 +56,7 @@ public final class MoaKeyboardService extends InputMethodService
     private int shift;              // 0 꺼짐, 1 한 번, 2 고정
     private boolean autoShifted;    // 자동 대문자로 켜진 쉬프트
     private boolean numberRow = true;
+    private boolean koOnEnglish = true;
     private int field = Layouts.FIELD_NORMAL;
     private String layoutKey = "";
 
@@ -185,6 +186,7 @@ public final class MoaKeyboardService extends InputMethodService
         koLayout = prefs.getString(Prefs.KO_LAYOUT, Layouts.KO_QWERTY);
         hangul.setDanmoeum(Layouts.KO_DANMOEUM.equals(koLayout));
         numberRow = prefs.getBoolean(Prefs.NUMBER_ROW, true);
+        koOnEnglish = prefs.getBoolean(Prefs.KO_ON_EN, true);
         vibrate = prefs.getBoolean(Prefs.VIBRATE, true);
         sound = prefs.getBoolean(Prefs.SOUND, false);
         autoCap = prefs.getBoolean(Prefs.AUTO_CAP, true);
@@ -210,10 +212,11 @@ public final class MoaKeyboardService extends InputMethodService
 
     private void refresh(boolean force) {
         if (keyboard == null) return;
-        String key = korean + "|" + koLayout + "|" + (shift > 0) + "|" + symbols + "|" + symPage + "|" + numberRow + "|" + field;
+        String key = korean + "|" + koLayout + "|" + (shift > 0) + "|" + symbols + "|" + symPage + "|" + numberRow + "|" + field + "|" + koOnEnglish;
         if (force || !key.equals(layoutKey)) {
             layoutKey = key;
-            keyboard.setRows(Layouts.build(korean, koLayout, shift > 0, symbols, symPage, numberRow, field));
+            keyboard.setRows(Layouts.build(korean, koLayout, shift > 0, symbols, symPage, numberRow, field,
+                    koOnEnglish));
         }
         keyboard.setShiftState(shift);
         keyboard.setSpaceLabel(symbols ? "" : (korean ? "한국어" : "English"));

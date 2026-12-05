@@ -12,6 +12,7 @@ public final class Prefs {
     public static final String HEIGHT = "height";           // small | normal | large
     public static final String KO_LAYOUT = "ko_layout";     // qwerty | danmoeum | cheonjiin
     public static final String NUMBER_ROW = "number_row";
+    public static final String KO_ON_EN = "ko_on_en";       // 영문 자판에 한글 작게 표시
     public static final String VIBRATE = "vibrate";
     public static final String SOUND = "sound";
     public static final String AUTO_CAP = "auto_cap";
