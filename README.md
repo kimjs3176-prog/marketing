@@ -12,3 +12,8 @@
 
 `docmaster/` — 문서 잘 쓰는 직원의 HWPX 서식을 분석해 직원별 대표 템플릿과 AI 초안을 만드는 Windows 프로그램입니다.
 사용법은 [`docmaster/README.md`](docmaster/README.md)를 참고하세요. (GitHub Pages 배포와는 무관합니다)
+
+## 모아 키보드 (태블릿용 안드로이드 키보드)
+
+`keyboard/` — 갤럭시 키보드와 비슷하게 쓰는 태블릿용 한글·영문 키보드 앱입니다.
+설치·빌드 방법은 [`keyboard/README.md`](keyboard/README.md)를 참고하세요. (GitHub Pages 배포와는 무관합니다)
