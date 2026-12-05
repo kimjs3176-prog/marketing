@@ -10,6 +10,7 @@ public final class Prefs {
 
     public static final String THEME = "theme";             // system | light | dark
     public static final String HEIGHT = "height";           // small | normal | large
+    public static final String KO_LAYOUT = "ko_layout";     // qwerty | danmoeum | cheonjiin
     public static final String NUMBER_ROW = "number_row";
     public static final String VIBRATE = "vibrate";
     public static final String SOUND = "sound";

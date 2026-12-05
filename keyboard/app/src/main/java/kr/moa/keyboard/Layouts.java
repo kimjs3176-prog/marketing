@@ -13,6 +13,20 @@ public final class Layouts {
     public static final int FIELD_EMAIL = 1;
     public static final int FIELD_URL = 2;
 
+    /** 한글 자판 종류 */
+    public static final String KO_QWERTY = "qwerty";       // 두벌식
+    public static final String KO_DANMOEUM = "danmoeum";   // 단모음
+    public static final String KO_CHEONJIIN = "cheonjiin"; // 천지인
+
+    private static final String DM_R1 = "ㅂㅈㄷㄱㅅㅗㅐㅔ";
+    private static final String DM_R1_SHIFT = "ㅃㅉㄸㄲㅆㅗㅒㅖ";
+    private static final String DM_R2 = "ㅁㄴㅇㄹㅎㅓㅏㅣ";
+    private static final String DM_R3 = "ㅋㅌㅊㅍㅜㅡ";
+    private static final String[] DM_HINT_R1_NUM = {"1", "2", "3", "4", "5", "6", "7", "8"};
+    private static final String[] DM_HINT_R1_SYM = {"+", "×", "÷", "=", "/", "_", "<", ">"};
+    private static final String[] DM_HINT_R2 = {"!", "@", "#", "$", "%", "^", "&", "*"};
+    private static final String[] DM_HINT_R3 = {"-", "'", "\"", ":", ";", "?"};
+
     private static final String KO_R1 = "ㅂㅈㄷㄱㅅㅛㅕㅑㅐㅔ";
     private static final String KO_R1_SHIFT = "ㅃㅉㄸㄲㅆㅛㅕㅑㅒㅖ";
     private static final String KO_R2 = "ㅁㄴㅇㄹㅎㅗㅓㅏㅣ";
@@ -40,8 +54,8 @@ public final class Layouts {
     private Layouts() {
     }
 
-    public static List<List<Key>> build(boolean korean, boolean shifted, boolean symbols, int symPage,
-                                        boolean numberRow, int field) {
+    public static List<List<Key>> build(boolean korean, String koLayout, boolean shifted, boolean symbols,
+                                        int symPage, boolean numberRow, int field) {
         List<List<Key>> rows = new ArrayList<>();
         if (symbols) {
             rows.add(numberRow());
@@ -68,6 +82,15 @@ public final class Layouts {
         }
 
         if (numberRow) rows.add(numberRow());
+        if (korean && KO_CHEONJIIN.equals(koLayout)) {
+            cheonjiin(rows);
+            return rows;
+        }
+        if (korean && KO_DANMOEUM.equals(koLayout)) {
+            danmoeum(rows, shifted, numberRow);
+            rows.add(bottomRow("!#1", korean, field));
+            return rows;
+        }
 
         String r1s = korean ? (shifted ? KO_R1_SHIFT : KO_R1) : caseOf(EN_R1, shifted);
         String r2s = korean ? KO_R2 : caseOf(EN_R2, shifted);
@@ -95,6 +118,71 @@ public final class Layouts {
 
         rows.add(bottomRow("!#1", korean, field));
         return rows;
+    }
+
+    /** 단모음: 모음 6개만, 같은 키 두 번으로 ㅑㅕㅛㅠ·쌍자음 */
+    private static void danmoeum(List<List<Key>> rows, boolean shifted, boolean numberRow) {
+        String r1s = shifted ? DM_R1_SHIFT : DM_R1;
+        String[] r1hints = numberRow ? DM_HINT_R1_SYM : DM_HINT_R1_NUM;
+        List<Key> r1 = new ArrayList<>();
+        for (int i = 0; i < r1s.length(); i++) r1.add(wide(String.valueOf(r1s.charAt(i)), r1hints[i]));
+        r1.add(Key.fn(Key.DELETE, null, 1.5f));
+        rows.add(r1);
+
+        List<Key> r2 = new ArrayList<>();
+        for (int i = 0; i < DM_R2.length(); i++) r2.add(wide(String.valueOf(DM_R2.charAt(i)), DM_HINT_R2[i]));
+        r2.add(Key.fn(Key.ENTER, null, 1.5f));
+        rows.add(r2);
+
+        List<Key> r3 = new ArrayList<>();
+        r3.add(Key.fn(Key.SHIFT, null, 1.5f));
+        for (int i = 0; i < DM_R3.length(); i++) r3.add(wide(String.valueOf(DM_R3.charAt(i)), DM_HINT_R3[i]));
+        r3.add(wide(",", "~"));
+        r3.add(wide(".", "…"));
+        rows.add(r3);
+    }
+
+    private static Key wide(String s, String hint) {
+        return new Key(Key.TEXT, s, s, hint, 1.25f, false);
+    }
+
+    /** 천지인: ㅣㆍㅡ / ㄱㅋ ㄴㄹ ㄷㅌ / ㅂㅍ ㅅㅎ ㅈㅊ / .,?! ㅇㅁ */
+    private static void cheonjiin(List<List<Key>> rows) {
+        List<Key> r1 = new ArrayList<>();
+        r1.add(Key.fn(Key.LANG, "한/영", 1.5f));
+        r1.add(cji("ㅣ", "ㅣ"));
+        r1.add(cji("ㆍ", "ㆍ"));
+        r1.add(cji("ㅡ", "ㅡ"));
+        r1.add(Key.fn(Key.DELETE, null, 2.5f));
+        rows.add(r1);
+
+        List<Key> r2 = new ArrayList<>();
+        r2.add(Key.fn(Key.EMOJI, null, 1.5f));
+        r2.add(cji("ㄱ", "ㄱㅋ"));
+        r2.add(cji("ㄴ", "ㄴㄹ"));
+        r2.add(cji("ㄷ", "ㄷㅌ"));
+        r2.add(Key.fn(Key.ENTER, null, 2.5f));
+        rows.add(r2);
+
+        List<Key> r3 = new ArrayList<>();
+        r3.add(new Key(Key.TEXT, "?", "?", "!", 1.5f, true));
+        r3.add(cji("ㅂ", "ㅂㅍ"));
+        r3.add(cji("ㅅ", "ㅅㅎ"));
+        r3.add(cji("ㅈ", "ㅈㅊ"));
+        r3.add(Key.fn(Key.LEFT, null, 1.25f));
+        r3.add(Key.fn(Key.RIGHT, null, 1.25f));
+        rows.add(r3);
+
+        List<Key> r4 = new ArrayList<>();
+        r4.add(Key.fn(Key.SYMBOL, "!#1", 1.5f));
+        r4.add(new Key(Key.PUNCT, ".,?!", null, null, 2.5f, false));
+        r4.add(cji("ㅇ", "ㅇㅁ"));
+        r4.add(new Key(Key.SPACE, null, " ", null, 5f, false));
+        rows.add(r4);
+    }
+
+    private static Key cji(String key, String label) {
+        return new Key(Key.CJI, label, key, null, 2.5f, false);
     }
 
     private static List<Key> numberRow() {

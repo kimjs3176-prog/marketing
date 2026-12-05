@@ -12,6 +12,8 @@ public final class Key {
     public static final int PAGE = -7;     // 기호 1/2 ↔ 2/2
     public static final int LEFT = -8;
     public static final int RIGHT = -9;
+    public static final int CJI = -10;     // 천지인 키 (text = 첫 자음 또는 ㅣ/ㆍ/ㅡ)
+    public static final int PUNCT = -11;   // 천지인 . , ? ! 돌려 가며 입력
     public static final int GAP = -100;    // 보이지 않는 여백
     public static final int SPACE = ' ';
     public static final int TEXT = 0;      // text 를 그대로 입력

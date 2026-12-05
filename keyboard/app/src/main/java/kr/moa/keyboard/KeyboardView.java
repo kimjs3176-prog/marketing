@@ -229,7 +229,7 @@ public final class KeyboardView extends View {
         }
         if (k.label == null) return;
         boolean small = k.func || k.label.length() > 1;
-        float size = small ? rowHeight * 0.27f : rowHeight * 0.4f;
+        float size = k.code == Key.CJI ? rowHeight * (k.label.equals("ㆍ") ? 0.7f : 0.48f) : small ? rowHeight * 0.27f : rowHeight * 0.4f;
         drawText(c, k.label, cx, cy, size, theme.text, k.func);
         if (k.hint != null) {
             text.setTypeface(Typeface.DEFAULT);

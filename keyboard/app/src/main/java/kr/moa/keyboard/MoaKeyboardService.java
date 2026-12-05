@@ -16,6 +16,7 @@ import android.view.KeyEvent;
 import android.view.View;
 import android.view.ViewGroup;
 import android.view.Window;
+import android.view.WindowInsets;
 import android.view.inputmethod.EditorInfo;
 import android.view.inputmethod.InputConnection;
 import android.view.inputmethod.InputMethodManager;
@@ -37,6 +38,9 @@ public final class MoaKeyboardService extends InputMethodService
 
     private SharedPreferences prefs;
     private final HangulComposer hangul = new HangulComposer();
+    private final Cheonjiin cheonjiin = new Cheonjiin(hangul);
+    private String koLayout = Layouts.KO_QWERTY;
+    private int punctIdx = -1;      // 천지인 .,?! 키를 거듭 누른 횟수
 
     private LinearLayout root;
     private ToolbarView toolbar;
@@ -98,6 +102,16 @@ public final class MoaKeyboardService extends InputMethodService
                 ViewGroup.LayoutParams.WRAP_CONTENT));
         root.addView(content, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.WRAP_CONTENT));
+        // Android 15 부터 키보드 창이 내비게이션 바(작업 표시줄) 밑까지 그려진다.
+        // 그 높이만큼 아래 여백을 두어 자판이 가리지 않게 한다(바탕색은 바 뒤까지 칠해짐).
+        root.setOnApplyWindowInsetsListener((v, insets) -> {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                android.graphics.Insets nav = insets.getInsets(WindowInsets.Type.navigationBars()
+                        | WindowInsets.Type.tappableElement() | WindowInsets.Type.displayCutout());
+                v.setPadding(nav.left, 0, nav.right, nav.bottom);
+            }
+            return insets;
+        });
         panel = null;
         panelIcon = 0;
         layoutKey = "";
@@ -113,7 +127,8 @@ public final class MoaKeyboardService extends InputMethodService
     public void onStartInputView(EditorInfo info, boolean restarting) {
         super.onStartInputView(info, restarting);
         loadSettings();
-        hangul.reset();
+        cheonjiin.reset();
+        punctIdx = -1;
 
         int cls = info.inputType & InputType.TYPE_MASK_CLASS;
         int var = info.inputType & InputType.TYPE_MASK_VARIATION;
@@ -148,7 +163,7 @@ public final class MoaKeyboardService extends InputMethodService
 
     @Override
     public void onFinishInput() {
-        hangul.reset();
+        cheonjiin.reset();
         super.onFinishInput();
     }
 
@@ -156,17 +171,19 @@ public final class MoaKeyboardService extends InputMethodService
     public void onUpdateSelection(int oldSelStart, int oldSelEnd, int newSelStart, int newSelEnd,
                                   int candStart, int candEnd) {
         super.onUpdateSelection(oldSelStart, oldSelEnd, newSelStart, newSelEnd, candStart, candEnd);
-        if (hangul.isComposing() && (candEnd < 0 || newSelStart != candEnd || newSelEnd != candEnd)) {
+        if (cheonjiin.isActive() && (candEnd < 0 || newSelStart != candEnd || newSelEnd != candEnd)) {
             // 사용자가 다른 곳을 눌러 커서를 옮김 → 조합 끝
-            hangul.reset();
+            cheonjiin.reset();
             InputConnection ic = getCurrentInputConnection();
             if (ic != null) ic.finishComposingText();
         }
-        if (!hangul.isComposing()) updateAutoShift();
+        if (!cheonjiin.isActive()) updateAutoShift();
     }
 
     private void loadSettings() {
         theme = Prefs.theme(this);
+        koLayout = prefs.getString(Prefs.KO_LAYOUT, Layouts.KO_QWERTY);
+        hangul.setDanmoeum(Layouts.KO_DANMOEUM.equals(koLayout));
         numberRow = prefs.getBoolean(Prefs.NUMBER_ROW, true);
         vibrate = prefs.getBoolean(Prefs.VIBRATE, true);
         sound = prefs.getBoolean(Prefs.SOUND, false);
@@ -193,10 +210,10 @@ public final class MoaKeyboardService extends InputMethodService
 
     private void refresh(boolean force) {
         if (keyboard == null) return;
-        String key = korean + "|" + (shift > 0) + "|" + symbols + "|" + symPage + "|" + numberRow + "|" + field;
+        String key = korean + "|" + koLayout + "|" + (shift > 0) + "|" + symbols + "|" + symPage + "|" + numberRow + "|" + field;
         if (force || !key.equals(layoutKey)) {
             layoutKey = key;
-            keyboard.setRows(Layouts.build(korean, shift > 0, symbols, symPage, numberRow, field));
+            keyboard.setRows(Layouts.build(korean, koLayout, shift > 0, symbols, symPage, numberRow, field));
         }
         keyboard.setShiftState(shift);
         keyboard.setSpaceLabel(symbols ? "" : (korean ? "한국어" : "English"));
@@ -263,7 +280,14 @@ public final class MoaKeyboardService extends InputMethodService
 
     @Override
     public void onKey(Key k) {
+        if (k.code != Key.PUNCT) punctIdx = -1;
         switch (k.code) {
+            case Key.CJI:
+                typeCheonjiin(k.text.charAt(0));
+                break;
+            case Key.PUNCT:
+                typePunct();
+                break;
             case Key.TEXT:
                 typeText(k.text);
                 break;
@@ -341,9 +365,43 @@ public final class MoaKeyboardService extends InputMethodService
         updateAutoShift();
     }
 
+    private boolean cheonjiinMode() {
+        return korean && !symbols && Layouts.KO_CHEONJIIN.equals(koLayout);
+    }
+
+    private void typeCheonjiin(char key) {
+        InputConnection ic = getCurrentInputConnection();
+        if (ic == null) return;
+        String out = cheonjiin.press(key);
+        ic.beginBatchEdit();
+        if (!out.isEmpty()) ic.commitText(out, 1);
+        ic.setComposingText(cheonjiin.composing(), 1);
+        ic.endBatchEdit();
+    }
+
+    /** 천지인 .,?! 키: 거듭 누르면 . → , → ? → ! */
+    private void typePunct() {
+        InputConnection ic = getCurrentInputConnection();
+        if (ic == null) return;
+        commitComposing();
+        String p = ".,?!";
+        if (punctIdx >= 0) {
+            punctIdx = (punctIdx + 1) % p.length();
+            ic.beginBatchEdit();
+            ic.deleteSurroundingText(1, 0);
+            ic.commitText(String.valueOf(p.charAt(punctIdx)), 1);
+            ic.endBatchEdit();
+        } else {
+            punctIdx = 0;
+            ic.commitText(".", 1);
+        }
+    }
+
     private void typeSpace() {
         InputConnection ic = getCurrentInputConnection();
         if (ic == null) return;
+        // 천지인: 자음을 거듭 누르던 중이면 스페이스는 '끊기'만 한다 (예: ㄴ, 스페이스, ㄴ → ㄴㄴ)
+        if (cheonjiinMode() && cheonjiin.breakCycle()) return;
         commitComposing();
         if (doubleSpace && !symbols) {
             CharSequence before = ic.getTextBeforeCursor(2, 0);
@@ -378,7 +436,16 @@ public final class MoaKeyboardService extends InputMethodService
     public void deleteBackward() {
         InputConnection ic = getCurrentInputConnection();
         if (ic == null) return;
-        if (hangul.backspace()) {
+        if (cheonjiinMode()) {
+            String out = cheonjiin.backspace();
+            if (out != null) {
+                ic.beginBatchEdit();
+                if (!out.isEmpty()) ic.commitText(out, 1);
+                ic.setComposingText(cheonjiin.composing(), 1);
+                ic.endBatchEdit();
+                return;
+            }
+        } else if (hangul.backspace()) {
             String comp = hangul.composing();
             if (comp.isEmpty()) {
                 ic.commitText("", 1);
@@ -397,10 +464,10 @@ public final class MoaKeyboardService extends InputMethodService
     }
 
     private void commitComposing() {
-        if (!hangul.isComposing()) return;
-        hangul.reset();
+        if (!cheonjiin.isActive()) return;
+        String text = cheonjiin.finish(); // 천지인의 ㆍ 처럼 글자가 안 된 것은 버린다
         InputConnection ic = getCurrentInputConnection();
-        if (ic != null) ic.finishComposingText();
+        if (ic != null) ic.commitText(text, 1);
     }
 
     @Override

@@ -1,0 +1,99 @@
+package kr.moa.keyboard;
+
+import static org.junit.Assert.assertEquals;
+
+import org.junit.Test;
+
+public class DanmoeumCheonjiinTest {
+
+    private static String dm(String jamo) {
+        HangulComposer h = new HangulComposer();
+        h.setDanmoeum(true);
+        StringBuilder out = new StringBuilder();
+        for (char c : jamo.toCharArray()) out.append(h.input(c));
+        return out + h.composing();
+    }
+
+    @Test
+    public void danmoeumDoubleTap() {
+        assertEquals("야", dm("ㅇㅏㅏ"));
+        assertEquals("여유", dm("ㅇㅓㅓㅇㅜㅜ"));
+        assertEquals("요", dm("ㅇㅗㅗ"));
+        assertEquals("얘", dm("ㅇㅐㅐ"));
+        assertEquals("예", dm("ㅇㅔㅔ"));
+        assertEquals("까", dm("ㄱㄱㅏ"));
+        assertEquals("빵", dm("ㅂㅂㅏㅇ"));
+        assertEquals("갔다", dm("ㄱㅏㅅㅅㄷㅏ"));
+        assertEquals("있어", dm("ㅇㅣㅅㅅㅇㅓ"));
+        assertEquals("옷소", dm("ㅇㅗㅅㅅㅗ"));       // 쌍받침 뒤 모음 → 하나만 넘어감
+        assertEquals("과", dm("ㄱㅗㅏ"));
+        assertEquals("ㅋㅋ", dm("ㅋㅋ"));
+    }
+
+    /** 천지인 키 열을 누른 결과. ' ' 는 스페이스(끊기) */
+    private static String cji(String keys) {
+        HangulComposer h = new HangulComposer();
+        Cheonjiin c = new Cheonjiin(h);
+        StringBuilder out = new StringBuilder();
+        for (char k : keys.toCharArray()) {
+            if (k == ' ') {
+                if (!c.breakCycle()) {
+                    out.append(c.finish()).append(' ');
+                }
+            } else {
+                out.append(c.press(k));
+            }
+        }
+        return out + c.composing();
+    }
+
+    @Test
+    public void cheonjiinVowels() {
+        assertEquals("아", cji("ㅇㅣㆍ"));
+        assertEquals("어", cji("ㅇㆍㅣ"));
+        assertEquals("오", cji("ㅇㆍㅡ"));
+        assertEquals("우", cji("ㅇㅡㆍ"));
+        assertEquals("야", cji("ㅇㅣㆍㆍ"));
+        assertEquals("여", cji("ㅇㆍㆍㅣ"));
+        assertEquals("요", cji("ㅇㆍㆍㅡ"));
+        assertEquals("유", cji("ㅇㅡㆍㆍ"));
+        assertEquals("애", cji("ㅇㅣㆍㅣ"));
+        assertEquals("와", cji("ㅇㆍㅡㅣㆍ"));
+        assertEquals("워", cji("ㅇㅡㆍㆍㅣ"));
+        assertEquals("의", cji("ㅇㅡㅣ"));
+        assertEquals("ㅇㆍ", cji("ㅇㆍ"));
+    }
+
+    @Test
+    public void cheonjiinConsonantCycle() {
+        assertEquals("카", cji("ㄱㄱㅣㆍ"));
+        assertEquals("까", cji("ㄱㄱㄱㅣㆍ"));
+        assertEquals("하", cji("ㅅㅅㅣㆍ"));
+        assertEquals("마", cji("ㅇㅇㅣㆍ"));
+        assertEquals("가ㄸ", cji("ㄱㅣㆍㄷㄷㄷ"));          // ㄸ 은 받침이 될 수 없어 다음 글자로
+        assertEquals("갇", cji("ㄱㅣㆍㄷㄷㄷㄷ"));          // 한 바퀴 돌아 다시 ㄷ 받침
+        assertEquals("갈", cji("ㄱㅣㆍㄴㄴ"));
+    }
+
+    @Test
+    public void cheonjiinWords() {
+        assertEquals("한글", cji("ㅅㅅㅣㆍㄴㄱㅡㄴㄴ"));
+        assertEquals("안녕", cji("ㅇㅣㆍㄴ ㄴㆍㆍㅣㅇ"));   // 같은 자음은 스페이스로 끊기
+        assertEquals("각가", cji("ㄱㅣㆍㄱㄱㅣㆍ".replace("ㄱㄱㅣ", "ㄱ ㄱㅣ")));
+        assertEquals("가 나", cji("ㄱㅣㆍ ㄴㅣㆍ"));
+    }
+
+    @Test
+    public void cheonjiinBackspace() {
+        HangulComposer h = new HangulComposer();
+        Cheonjiin c = new Cheonjiin(h);
+        for (char k : "ㄱㅣㆍㄴ".toCharArray()) c.press(k);
+        assertEquals("간", c.composing());
+        c.backspace();
+        assertEquals("가", c.composing());
+        c.press('ㆍ');
+        assertEquals("가ㆍ", c.composing());
+        c.backspace();
+        assertEquals("가", c.composing());
+    }
+}

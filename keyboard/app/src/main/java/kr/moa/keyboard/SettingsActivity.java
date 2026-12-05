@@ -66,6 +66,13 @@ public final class SettingsActivity extends Activity {
         test.setMinLines(2);
         body.addView(test, lp(8));
 
+        section(body, "자판");
+        radio(body, "한글 입력 방식", Prefs.KO_LAYOUT, Layouts.KO_QWERTY,
+                new String[]{Layouts.KO_QWERTY, Layouts.KO_DANMOEUM, Layouts.KO_CHEONJIIN},
+                new String[]{"쿼티(두벌식)", "쿼티(단모음)", "천지인"});
+        note(body, "단모음: 같은 키를 두 번 누르면 ㅏ→ㅑ, ㅗ→ㅛ, ㄱ→ㄲ, ㅅ→ㅆ\n"
+                + "천지인: ㅣㆍㅡ 로 모음을 만들고, 자음 키를 거듭 누르면 ㄱ→ㅋ→ㄲ. 같은 자음을 이어 쓰려면 스페이스로 끊습니다.");
+
         section(body, "모양");
         radio(body, "테마", Prefs.THEME, "system",
                 new String[]{"system", "light", "dark"},

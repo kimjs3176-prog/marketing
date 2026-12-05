@@ -24,6 +24,11 @@ public class ScreenshotTest {
 
     private void shot(String name, KbTheme theme, boolean korean, boolean shifted, boolean symbols,
                       int shiftState, String enter) throws Exception {
+        shot(name, theme, korean, Layouts.KO_QWERTY, shifted, symbols, shiftState, enter);
+    }
+
+    private void shot(String name, KbTheme theme, boolean korean, String ko, boolean shifted, boolean symbols,
+                      int shiftState, String enter) throws Exception {
         Context c = RuntimeEnvironment.getApplication();
         int width = 1280;
         ToolbarView tb = new ToolbarView(c);
@@ -31,7 +36,7 @@ public class ScreenshotTest {
         KeyboardView kv = new KeyboardView(c);
         kv.setTheme(theme);
         kv.setRowHeight(52);
-        kv.setRows(Layouts.build(korean, shifted, symbols, 0, true, Layouts.FIELD_NORMAL));
+        kv.setRows(Layouts.build(korean, ko, shifted, symbols, 0, true, Layouts.FIELD_NORMAL));
         kv.setShiftState(shiftState);
         kv.setSpaceLabel(symbols ? "" : korean ? "한국어" : "English");
         kv.setEnter(enter, Icons.ENTER);
@@ -63,5 +68,8 @@ public class ScreenshotTest {
         shot("ko-shift-dark", KbTheme.DARK, true, true, false, 1, "완료");
         shot("en-light", KbTheme.LIGHT, false, true, false, 2, null);
         shot("sym-dark", KbTheme.DARK, true, false, true, 0, null);
+        shot("danmoeum-light", KbTheme.LIGHT, true, Layouts.KO_DANMOEUM, false, false, 0, null);
+        shot("cheonjiin-light", KbTheme.LIGHT, true, Layouts.KO_CHEONJIIN, false, false, 0, null);
+        shot("cheonjiin-dark", KbTheme.DARK, true, Layouts.KO_CHEONJIIN, false, false, 0, "검색");
     }
 }
