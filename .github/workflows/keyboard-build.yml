@@ -11,6 +11,11 @@ on:
     paths:
       - "keyboard/**"
   workflow_dispatch:
+    inputs:
+      release:
+        description: "릴리스 만들기 (태블릿 자동 업데이트용, 태그 keyboard-v<버전>)"
+        type: boolean
+        default: true
 
 permissions:
   contents: write
@@ -45,13 +50,20 @@ jobs:
           path: keyboard/moa-keyboard.apk
           retention-days: 3
 
-      - name: 릴리스 (태그 keyboard-v* 푸시 시)
-        if: startsWith(github.ref, 'refs/tags/keyboard-v')
+      - name: 릴리스 (태그 keyboard-v* 푸시, 또는 수동 실행에서 '릴리스 만들기')
+        if: startsWith(github.ref, 'refs/tags/keyboard-v') || (github.event_name == 'workflow_dispatch' && inputs.release)
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          if gh release view "${{ github.ref_name }}" > /dev/null 2>&1; then
-            gh release upload "${{ github.ref_name }}" moa-keyboard.apk --clobber
+          if [[ "${GITHUB_REF}" == refs/tags/keyboard-v* ]]; then
+            TAG="${GITHUB_REF_NAME}"
           else
-            gh release create "${{ github.ref_name }}" moa-keyboard.apk --title "모아 키보드 ${{ github.ref_name }}" --notes "태블릿에서 moa-keyboard.apk 를 받아 설치하세요."
+            VER=$(sed -n "s/.*versionName '\(.*\)'.*/\1/p" app/build.gradle | head -1)
+            TAG="keyboard-v${VER}"
+          fi
+          echo "릴리스: ${TAG}"
+          if gh release view "${TAG}" > /dev/null 2>&1; then
+            gh release upload "${TAG}" moa-keyboard.apk --clobber
+          else
+            gh release create "${TAG}" moa-keyboard.apk --target "${GITHUB_SHA}" --title "모아 키보드 ${TAG#keyboard-v}" --notes "태블릿의 모아 키보드가 이 버전을 찾아 업데이트를 알려 줍니다. 직접 설치하려면 moa-keyboard.apk 를 받으세요."
           fi
