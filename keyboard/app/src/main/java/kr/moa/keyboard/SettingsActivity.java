@@ -80,9 +80,22 @@ public final class SettingsActivity extends Activity {
         radio(body, "키보드 높이", Prefs.HEIGHT, "normal",
                 new String[]{"small", "normal", "large"},
                 new String[]{"낮게", "보통", "높게"});
+        radioInt(body, "자판 아래 여백 더하기 (내비게이션 바에 가릴 때)", Prefs.EXTRA_BOTTOM,
+                new int[]{0, 16, 32, 48}, new String[]{"자동", "+16", "+32", "+48"});
         toggle(body, "숫자 줄 표시", "자판 맨 위에 1~0 줄을 둡니다", Prefs.NUMBER_ROW, true);
         toggle(body, "영문 자판에 한글 표시", "영문 키 오른쪽 아래에 같은 자리 한글 자모를 작게 보여 줍니다",
                 Prefs.KO_ON_EN, true);
+
+        section(body, "오타 보완");
+        toggle(body, "단어 추천 표시", "입력 중인 단어의 추천·자동 완성을 키보드 위 줄에 보여 줍니다",
+                Prefs.SUGGEST, true);
+        toggle(body, "오타 자동 수정", "스페이스·문장부호를 누를 때 오타를 고칩니다. 바로 ⌫ 를 누르면 원래대로 돌아갑니다",
+                Prefs.AUTOCORRECT, true);
+        Button forget = button(body, "익힌 단어 모두 지우기");
+        forget.setOnClickListener(v -> {
+            prefs.edit().remove(Prefs.USER_WORDS).putLong(Prefs.USER_WORDS_RESET, System.currentTimeMillis()).apply();
+            android.widget.Toast.makeText(this, "익힌 단어를 지웠습니다", android.widget.Toast.LENGTH_SHORT).show();
+        });
 
         section(body, "입력");
         toggle(body, "키 누를 때 진동", null, Prefs.VIBRATE, true);
@@ -95,7 +108,12 @@ public final class SettingsActivity extends Activity {
                 + "• 스페이스 바를 누른 채 좌우로 밀면 커서가 움직입니다.\n"
                 + "• 한/영 키로 언어를 바꾸고, 길게 누르면 다른 키보드로 바꿀 수 있습니다.\n"
                 + "• ⇧ 를 한 번 누르면 한 글자만, 두 번 누르면 계속 쌍자음·대문자로 입력됩니다.\n"
+                + "• 글을 쓰는 중에는 위쪽 줄에 추천 단어가 나옵니다. 가운데가 가장 알맞은 단어이고, 파란색이면 스페이스를 누를 때 그 단어로 고쳐집니다.\n"
+                + "• 자주 쓰는 말은 키보드가 익혀서 점점 잘 추천합니다(기기 안에만 저장).\n"
                 + "• 위쪽 도구 막대: 이모지, 클립보드(복사한 글 모음), 텍스트 편집(커서·선택·복사·붙여넣기), 설정, 키보드 숨기기.");
+
+        section(body, "사전 출처");
+        note(body, "단어 사전: wordfreq 3.1.1 (Robyn Speer) 영어·한국어 빈도 목록, CC BY-SA 4.0");
 
         setContentView(scroll);
     }
@@ -180,6 +198,30 @@ public final class SettingsActivity extends Activity {
         s.setPadding(0, px(10), 0, px(10));
         s.setOnCheckedChangeListener((v, on) -> prefs.edit().putBoolean(key, on).apply());
         parent.addView(s, lp(2));
+    }
+
+    private void radioInt(LinearLayout parent, String label, String key, int[] values, String[] labels) {
+        TextView t = new TextView(this);
+        t.setText(label);
+        t.setTextSize(TypedValue.COMPLEX_UNIT_SP, 16);
+        parent.addView(t, lp(12));
+        RadioGroup g = new RadioGroup(this);
+        g.setOrientation(RadioGroup.HORIZONTAL);
+        int cur = prefs.getInt(key, values[0]);
+        for (int i = 0; i < values.length; i++) {
+            RadioButton r = new RadioButton(this);
+            r.setId(View.generateViewId());
+            r.setText(labels[i]);
+            r.setTextSize(TypedValue.COMPLEX_UNIT_SP, 15);
+            r.setPadding(px(4), 0, px(20), 0);
+            final int value = values[i];
+            g.addView(r);
+            if (value == cur) r.setChecked(true);
+            r.setOnCheckedChangeListener((v, on) -> {
+                if (on) prefs.edit().putInt(key, value).apply();
+            });
+        }
+        parent.addView(g, lp(2));
     }
 
     private void radio(LinearLayout parent, String label, String key, String def, String[] values, String[] labels) {

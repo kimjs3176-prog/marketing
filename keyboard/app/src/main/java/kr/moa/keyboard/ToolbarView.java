@@ -11,6 +11,12 @@ public final class ToolbarView extends View {
 
     public interface Listener {
         void onToolbar(int icon);
+
+        /** 추천 단어 칸(0~2)을 누름 */
+        void onSuggestion(int index);
+
+        /** 최근 복사한 글 버튼을 누름 */
+        void onClipChip();
     }
 
     private static final int[] LEFT = {Icons.EMOJI, Icons.CLIPBOARD, Icons.EDIT};
@@ -22,6 +28,13 @@ public final class ToolbarView extends View {
     private Listener listener;
     private int active;      // 열려 있는 패널의 아이콘 (0 = 없음)
     private int pressed;
+    private String[] words;        // 추천 단어 3칸 (null 이면 아이콘 표시)
+    private boolean accentMiddle;  // 가운데 단어로 자동 수정될 예정
+    private int pressedWord = -1;
+    private String clipChip;       // 최근 복사한 글 (null 이면 숨김)
+    private boolean chipPressed;
+    private final android.graphics.RectF chipRect = new android.graphics.RectF();
+    private final Paint text = new Paint(Paint.ANTI_ALIAS_FLAG);
 
     public ToolbarView(Context context) {
         super(context);
@@ -35,6 +48,24 @@ public final class ToolbarView extends View {
     public void setTheme(KbTheme t) {
         theme = t;
         invalidate();
+    }
+
+    /** 추천 단어 [입력한 그대로, 가장 좋은 것, 다음 것]. null 이면 아이콘으로 돌아감 */
+    public void setSuggestions(String[] w, boolean accent) {
+        words = w;
+        accentMiddle = accent;
+        invalidate();
+    }
+
+    /** 최근 복사한 글을 가운데 버튼으로 보여 준다(null 이면 숨김) */
+    public void setClipChip(String s) {
+        clipChip = s == null ? null : s.replace('\n', ' ').trim();
+        if (clipChip != null && clipChip.isEmpty()) clipChip = null;
+        invalidate();
+    }
+
+    private boolean showingWords() {
+        return words != null && active == 0;
     }
 
     public void setActive(int icon) {
@@ -66,6 +97,10 @@ public final class ToolbarView extends View {
     @Override
     protected void onDraw(Canvas c) {
         c.drawColor(theme.background);
+        if (showingWords()) {
+            drawWords(c);
+            return;
+        }
         float s = slot(), pad = 8 * dp, cy = getHeight() / 2f, size = 21 * dp;
         for (int i = 0; i < LEFT.length; i++) {
             drawSlot(c, LEFT[i], pad + i * s + s / 2f, cy, size);
@@ -73,6 +108,55 @@ public final class ToolbarView extends View {
         for (int i = 0; i < RIGHT.length; i++) {
             float right = getWidth() - pad - (RIGHT.length - 1 - i) * s;
             drawSlot(c, RIGHT[i], right - s / 2f, cy, size);
+        }
+        drawClipChip(c, pad + LEFT.length * s + 8 * dp, getWidth() - pad - RIGHT.length * s - 8 * dp, cy);
+    }
+
+    private void drawClipChip(Canvas c, float left, float right, float cy) {
+        chipRect.setEmpty();
+        if (clipChip == null || active != 0) return;
+        float maxW = Math.min(right - left, 420 * dp);
+        if (maxW < 80 * dp) return;
+        text.setTypeface(android.graphics.Typeface.DEFAULT);
+        text.setTextSize(15 * dp);
+        text.setTextAlign(Paint.Align.LEFT);
+        float icon = 16 * dp, padX = 12 * dp, gap = 8 * dp;
+        String shown = android.text.TextUtils.ellipsize(clipChip, new android.text.TextPaint(text),
+                maxW - padX * 2 - icon - gap, android.text.TextUtils.TruncateAt.END).toString();
+        float w = padX * 2 + icon + gap + text.measureText(shown);
+        float cx = (left + right) / 2f;
+        float h = 32 * dp;
+        chipRect.set(cx - w / 2f, cy - h / 2f, cx + w / 2f, cy + h / 2f);
+        fill.setColor(chipPressed ? theme.keyPressed : theme.key);
+        c.drawRoundRect(chipRect, h / 2f, h / 2f, fill);
+        Icons.draw(c, Icons.CLIPBOARD, chipRect.left + padX + icon / 2f, cy, icon, theme.accent);
+        text.setColor(theme.text);
+        Paint.FontMetrics fm = text.getFontMetrics();
+        c.drawText(shown, chipRect.left + padX + icon + gap, cy - (fm.ascent + fm.descent) / 2f, text);
+    }
+
+    private void drawWords(Canvas c) {
+        float w = getWidth() / 3f, h = getHeight();
+        text.setTextAlign(Paint.Align.CENTER);
+        for (int i = 0; i < 3; i++) {
+            if (i == pressedWord && !words[i].isEmpty()) {
+                fill.setColor(theme.keyPressed);
+                c.drawRect(i * w, 0, (i + 1) * w, h, fill);
+            }
+            if (i > 0) {
+                fill.setColor(theme.subText & 0x55FFFFFF);
+                c.drawRect(i * w - dp / 2, h * 0.28f, i * w + dp / 2, h * 0.72f, fill);
+            }
+            String s = words[i];
+            if (s.isEmpty()) continue;
+            boolean mid = i == 1;
+            text.setTypeface(mid ? android.graphics.Typeface.DEFAULT_BOLD : android.graphics.Typeface.DEFAULT);
+            text.setTextSize(17 * dp);
+            text.setColor(mid && accentMiddle ? theme.accent : i == 0 ? theme.subText : theme.text);
+            String shown = android.text.TextUtils.ellipsize(s, new android.text.TextPaint(text), w - 16 * dp,
+                    android.text.TextUtils.TruncateAt.END).toString();
+            Paint.FontMetrics fm = text.getFontMetrics();
+            c.drawText(shown, i * w + w / 2f, h / 2f - (fm.ascent + fm.descent) / 2f, text);
         }
     }
 
@@ -90,6 +174,51 @@ public final class ToolbarView extends View {
 
     @Override
     public boolean onTouchEvent(MotionEvent e) {
+        if (showingWords()) {
+            int idx = Math.max(0, Math.min(2, (int) (e.getX() / (getWidth() / 3f))));
+            switch (e.getActionMasked()) {
+                case MotionEvent.ACTION_DOWN:
+                    pressedWord = idx;
+                    break;
+                case MotionEvent.ACTION_UP:
+                    if (idx == pressedWord && listener != null && words != null && !words[idx].isEmpty()) {
+                        pressedWord = -1;
+                        listener.onSuggestion(idx);
+                    }
+                    pressedWord = -1;
+                    break;
+                case MotionEvent.ACTION_CANCEL:
+                    pressedWord = -1;
+                    break;
+                default:
+                    break;
+            }
+            invalidate();
+            return true;
+        }
+        if (!chipRect.isEmpty() && (chipPressed || e.getActionMasked() == MotionEvent.ACTION_DOWN)) {
+            boolean inside = chipRect.contains(e.getX(), e.getY());
+            switch (e.getActionMasked()) {
+                case MotionEvent.ACTION_DOWN:
+                    if (inside) {
+                        chipPressed = true;
+                        invalidate();
+                        return true;
+                    }
+                    break;
+                case MotionEvent.ACTION_UP:
+                    chipPressed = false;
+                    invalidate();
+                    if (inside && listener != null) listener.onClipChip();
+                    return true;
+                case MotionEvent.ACTION_CANCEL:
+                    chipPressed = false;
+                    invalidate();
+                    return true;
+                default:
+                    return true;
+            }
+        }
         switch (e.getActionMasked()) {
             case MotionEvent.ACTION_DOWN:
                 pressed = iconAt(e.getX());

@@ -42,6 +42,23 @@ public final class MoaKeyboardService extends InputMethodService
     private String koLayout = Layouts.KO_QWERTY;
     private int punctIdx = -1;      // 천지인 .,?! 키를 거듭 누른 횟수
 
+    // 단어 추천 · 오타 자동 수정
+    private final Dictionary dict = new Dictionary();
+    private volatile boolean dictReady;
+    private final java.util.concurrent.ExecutorService worker =
+            java.util.concurrent.Executors.newSingleThreadExecutor();
+    private final android.os.Handler main = new android.os.Handler(android.os.Looper.getMainLooper());
+    private int suggestSeq;
+    private String[] shownWords;
+    private boolean suggestOn, autocorrectOn, fieldSuggest;
+    private String acOriginal, acReplacement;   // 바로 전 자동 수정 (지우기 한 번이면 되돌림)
+    private int learnedSinceSave;
+    private static final long CLIP_CHIP_MS = 3 * 60 * 1000L;
+    private String recentClip;          // 방금 복사한 글 (도구 막대 버튼으로 보여 줌)
+    private long recentClipTime;
+    private boolean passwordField;
+    private long learnedResetSeen;
+
     private LinearLayout root;
     private ToolbarView toolbar;
     private FrameLayout content;
@@ -55,6 +72,9 @@ public final class MoaKeyboardService extends InputMethodService
     private int symPage;
     private int shift;              // 0 꺼짐, 1 한 번, 2 고정
     private boolean autoShifted;    // 자동 대문자로 켜진 쉬프트
+    private int insetLeft, insetRight, insetBottom;   // 창 인셋으로 받은 바 크기
+    private int overlapBottom, overlapLeft, overlapRight; // 화면 위치로 잰 겹침
+    private int extraBottomDp;                         // 설정: 아래 여백 더하기
     private boolean numberRow = true;
     private boolean koOnEnglish = true;
     private int field = Layouts.FIELD_NORMAL;
@@ -79,11 +99,48 @@ public final class MoaKeyboardService extends InputMethodService
         audio = (AudioManager) getSystemService(Context.AUDIO_SERVICE);
         clipboard = (ClipboardManager) getSystemService(Context.CLIPBOARD_SERVICE);
         loadClips();
+        learnedResetSeen = prefs.getLong(Prefs.USER_WORDS_RESET, 0);
+        worker.execute(this::loadDictionary);
         if (clipboard != null) clipboard.addPrimaryClipChangedListener(clipListener);
+    }
+
+    /** 사전 불러오기 (작업 스레드) */
+    private void loadDictionary() {
+        try {
+            String[][] files = {{"dict_en.txt", "en"}, {"dict_ko_common.txt", "phrase"}, {"dict_ko.txt", "ko"}};
+            for (String[] f : files) {
+                try (java.io.InputStreamReader r = new java.io.InputStreamReader(getAssets().open(f[0]),
+                        java.nio.charset.StandardCharsets.UTF_8)) {
+                    dict.load(r, !f[1].equals("en"), f[1].equals("phrase"));
+                }
+            }
+            org.json.JSONObject o = new org.json.JSONObject(prefs.getString(Prefs.USER_WORDS, "{}"));
+            java.util.Iterator<String> it = o.keys();
+            while (it.hasNext()) {
+                String w = it.next();
+                dict.setLearned(w, o.optInt(w));
+            }
+        } catch (Exception ignored) {
+            // 사전이 없어도 키보드는 동작한다
+        }
+        dictReady = true;
+    }
+
+    private void saveLearned() {
+        if (learnedSinceSave == 0) return;
+        learnedSinceSave = 0;
+        prefs.edit().putString(Prefs.USER_WORDS, new org.json.JSONObject(dict.learnedWords()).toString()).apply();
+    }
+
+    private void learn(String word, int amount) {
+        dict.learn(word, amount);
+        if (++learnedSinceSave >= 10) saveLearned();
     }
 
     @Override
     public void onDestroy() {
+        saveLearned();
+        worker.shutdown();
         if (clipboard != null) clipboard.removePrimaryClipChangedListener(clipListener);
         super.onDestroy();
     }
@@ -109,10 +166,15 @@ public final class MoaKeyboardService extends InputMethodService
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
                 android.graphics.Insets nav = insets.getInsets(WindowInsets.Type.navigationBars()
                         | WindowInsets.Type.tappableElement() | WindowInsets.Type.displayCutout());
-                v.setPadding(nav.left, 0, nav.right, nav.bottom);
+                insetLeft = nav.left;
+                insetRight = nav.right;
+                insetBottom = nav.bottom;
+                applyBottomPadding();
             }
             return insets;
         });
+        // 기기에 따라 인셋이 전달되지 않는 경우가 있어, 그려진 위치를 직접 재서 바와 겹치는 만큼도 띄운다
+        root.getViewTreeObserver().addOnGlobalLayoutListener(this::measureNavOverlap);
         panel = null;
         panelIcon = 0;
         layoutKey = "";
@@ -147,6 +209,18 @@ public final class MoaKeyboardService extends InputMethodService
         symPage = 0;
         // 비밀번호·이메일·주소 칸은 영문으로 시작
         korean = !(password || field != Layouts.FIELD_NORMAL) && prefs.getBoolean(Prefs.KOREAN, true);
+        fieldSuggest = cls == InputType.TYPE_CLASS_TEXT && !password && field == Layouts.FIELD_NORMAL
+                && var != InputType.TYPE_TEXT_VARIATION_FILTER
+                && (info.inputType & InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS) == 0;
+        acReplacement = null;
+        passwordField = password;
+        updateClipChip();
+        long reset = prefs.getLong(Prefs.USER_WORDS_RESET, 0);
+        if (reset != learnedResetSeen) {      // 설정에서 '익힌 단어 지우기'를 누름
+            learnedResetSeen = reset;
+            dict.clearLearned();
+            learnedSinceSave = 0;
+        }
         shift = 0;
         autoShifted = false;
 
@@ -154,11 +228,14 @@ public final class MoaKeyboardService extends InputMethodService
         updateEnterKey(info);
         updateAutoShift();
         refresh(true);
+        updateSuggestions();
     }
 
     @Override
     public void onFinishInputView(boolean finishingInput) {
         commitComposing();
+        saveLearned();
+        if (toolbar != null) toolbar.setSuggestions(null, false);
         super.onFinishInputView(finishingInput);
     }
 
@@ -179,6 +256,7 @@ public final class MoaKeyboardService extends InputMethodService
             if (ic != null) ic.finishComposingText();
         }
         if (!cheonjiin.isActive()) updateAutoShift();
+        updateSuggestions();
     }
 
     private void loadSettings() {
@@ -186,11 +264,15 @@ public final class MoaKeyboardService extends InputMethodService
         koLayout = prefs.getString(Prefs.KO_LAYOUT, Layouts.KO_QWERTY);
         hangul.setDanmoeum(Layouts.KO_DANMOEUM.equals(koLayout));
         numberRow = prefs.getBoolean(Prefs.NUMBER_ROW, true);
+        extraBottomDp = prefs.getInt(Prefs.EXTRA_BOTTOM, 0);
+        applyBottomPadding();
         koOnEnglish = prefs.getBoolean(Prefs.KO_ON_EN, true);
         vibrate = prefs.getBoolean(Prefs.VIBRATE, true);
         sound = prefs.getBoolean(Prefs.SOUND, false);
         autoCap = prefs.getBoolean(Prefs.AUTO_CAP, true);
         doubleSpace = prefs.getBoolean(Prefs.DOUBLE_SPACE, true);
+        suggestOn = prefs.getBoolean(Prefs.SUGGEST, true);
+        autocorrectOn = prefs.getBoolean(Prefs.AUTOCORRECT, true);
         if (keyboard != null) {
             keyboard.setTheme(theme);
             keyboard.setRowHeight(Prefs.rowHeightDp(this) * getResources().getDisplayMetrics().density);
@@ -205,6 +287,43 @@ public final class MoaKeyboardService extends InputMethodService
             flags = theme.dark ? flags & ~View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR
                     : flags | View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR;
             decor.setSystemUiVisibility(flags);
+        }
+    }
+
+    // ───────────────────────── 내비게이션 바 피하기 ─────────────────────────
+
+    /** 키보드 창이 화면의 내비게이션 바·작업 표시줄과 얼마나 겹치는지 재어 둔다 */
+    private void measureNavOverlap() {
+        if (root == null || Build.VERSION.SDK_INT < Build.VERSION_CODES.R || !root.isAttachedToWindow()) return;
+        android.view.WindowManager wm = getSystemService(android.view.WindowManager.class);
+        if (wm == null) return;
+        android.view.WindowMetrics m = wm.getCurrentWindowMetrics();
+        android.graphics.Insets bars = m.getWindowInsets().getInsets(WindowInsets.Type.navigationBars()
+                | WindowInsets.Type.tappableElement());
+        android.graphics.Rect screen = m.getBounds();
+        int[] loc = new int[2];
+        root.getLocationOnScreen(loc);
+        int bottom = loc[1] + root.getHeight();
+        int right = loc[0] + root.getWidth();
+        int ob = bars.bottom > 0 ? Math.max(0, bottom - (screen.bottom - bars.bottom)) : 0;
+        int ol = bars.left > 0 ? Math.max(0, (screen.left + bars.left) - loc[0]) : 0;
+        int or = bars.right > 0 ? Math.max(0, right - (screen.right - bars.right)) : 0;
+        if (ob != overlapBottom || ol != overlapLeft || or != overlapRight) {
+            overlapBottom = ob;
+            overlapLeft = ol;
+            overlapRight = or;
+            applyBottomPadding();
+        }
+    }
+
+    private void applyBottomPadding() {
+        if (root == null) return;
+        int extra = (int) (extraBottomDp * getResources().getDisplayMetrics().density);
+        int l = Math.max(insetLeft, overlapLeft);
+        int r = Math.max(insetRight, overlapRight);
+        int b = Math.max(insetBottom, overlapBottom) + extra;
+        if (root.getPaddingLeft() != l || root.getPaddingRight() != r || root.getPaddingBottom() != b) {
+            root.setPadding(l, 0, r, b);
         }
     }
 
@@ -284,6 +403,7 @@ public final class MoaKeyboardService extends InputMethodService
     @Override
     public void onKey(Key k) {
         if (k.code != Key.PUNCT) punctIdx = -1;
+        if (k.code != Key.DELETE) acReplacement = null;
         switch (k.code) {
             case Key.CJI:
                 typeCheonjiin(k.text.charAt(0));
@@ -357,6 +477,7 @@ public final class MoaKeyboardService extends InputMethodService
             ic.setComposingText(hangul.composing(), 1);
             ic.endBatchEdit();
         } else {
+            if (s.length() == 1 && ".,?!".indexOf(s.charAt(0)) >= 0) wordBoundary(true);
             commitComposing();
             ic.commitText(s, 1);
         }
@@ -386,6 +507,7 @@ public final class MoaKeyboardService extends InputMethodService
     private void typePunct() {
         InputConnection ic = getCurrentInputConnection();
         if (ic == null) return;
+        if (punctIdx < 0) wordBoundary(true);
         commitComposing();
         String p = ".,?!";
         if (punctIdx >= 0) {
@@ -405,8 +527,9 @@ public final class MoaKeyboardService extends InputMethodService
         if (ic == null) return;
         // 천지인: 자음을 거듭 누르던 중이면 스페이스는 '끊기'만 한다 (예: ㄴ, 스페이스, ㄴ → ㄴㄴ)
         if (cheonjiinMode() && cheonjiin.breakCycle()) return;
+        boolean fixed = wordBoundary(true);
         commitComposing();
-        if (doubleSpace && !symbols) {
+        if (doubleSpace && !symbols && !fixed) {
             CharSequence before = ic.getTextBeforeCursor(2, 0);
             if (before != null && before.length() == 2 && before.charAt(1) == ' '
                     && Character.isLetterOrDigit(before.charAt(0))) {
@@ -419,6 +542,9 @@ public final class MoaKeyboardService extends InputMethodService
             }
         }
         ic.commitText(" ", 1);
+        if (fixed) {
+            acReplacement = acReplacementPending;   // 바로 지우면 되돌릴 수 있게
+        }
         updateAutoShift();
     }
 
@@ -426,6 +552,7 @@ public final class MoaKeyboardService extends InputMethodService
         InputConnection ic = getCurrentInputConnection();
         EditorInfo ei = getCurrentInputEditorInfo();
         if (ic == null) return;
+        wordBoundary(false);
         commitComposing();
         if (ei != null && useEditorAction(ei)) {
             ic.performEditorAction(ei.imeOptions & EditorInfo.IME_MASK_ACTION);
@@ -439,6 +566,7 @@ public final class MoaKeyboardService extends InputMethodService
     public void deleteBackward() {
         InputConnection ic = getCurrentInputConnection();
         if (ic == null) return;
+        if (acReplacement != null && undoAutocorrect(ic)) return;
         if (cheonjiinMode()) {
             String out = cheonjiin.backspace();
             if (out != null) {
@@ -519,6 +647,146 @@ public final class MoaKeyboardService extends InputMethodService
         }
     }
 
+    // ───────────────────────── 단어 추천 · 자동 수정 ─────────────────────────
+
+    private String acReplacementPending;
+
+    private static boolean isWordChar(char c) {
+        return Character.isLetter(c) || c == '\'';
+    }
+
+    /** 커서 바로 앞의 단어. 단어 가운데에 커서가 있으면 null */
+    private String currentWord(InputConnection ic) {
+        CharSequence before = ic.getTextBeforeCursor(48, 0);
+        if (before == null) return null;
+        CharSequence after = ic.getTextAfterCursor(1, 0);
+        if (after != null && after.length() > 0 && isWordChar(after.charAt(0))) return null;
+        int i = before.length();
+        while (i > 0 && isWordChar(before.charAt(i - 1))) i--;
+        while (i < before.length() && before.charAt(i) == '\'') i++;
+        return before.subSequence(i, before.length()).toString();
+    }
+
+    /**
+     * 단어가 끝남(스페이스·문장부호·엔터). 사전에 없는 말이면 고치고, 아니면 익힌다.
+     *
+     * @return 자동 수정했으면 true
+     */
+    private boolean wordBoundary(boolean correct) {
+        acReplacementPending = null;
+        InputConnection ic = getCurrentInputConnection();
+        if (ic == null || !fieldSuggest || symbols) return false;
+        commitComposing();
+        String w = currentWord(ic);
+        if (w == null || w.isEmpty()) return false;
+        if (correct && autocorrectOn && dictReady) {
+            String fix = dict.autocorrect(w);
+            if (fix != null) {
+                ic.beginBatchEdit();
+                ic.deleteSurroundingText(w.length(), 0);
+                ic.commitText(fix, 1);
+                ic.endBatchEdit();
+                acOriginal = w;
+                acReplacementPending = fix;
+                return true;
+            }
+        }
+        learn(w, 1);
+        return false;
+    }
+
+    /** 자동 수정 바로 뒤에 지우기를 누르면 원래 쓴 말로 되돌린다 */
+    private boolean undoAutocorrect(InputConnection ic) {
+        String rep = acReplacement;
+        acReplacement = null;
+        CharSequence b = ic.getTextBeforeCursor(rep.length() + 1, 0);
+        if (b == null || b.length() != rep.length() + 1 || !b.toString().startsWith(rep)) return false;
+        ic.beginBatchEdit();
+        ic.deleteSurroundingText(rep.length() + 1, 0);
+        ic.commitText(acOriginal, 1);
+        ic.endBatchEdit();
+        learn(acOriginal, 2);          // 일부러 쓴 말 → 다음부터 고치지 않음
+        return true;
+    }
+
+    /** 커서 앞 단어로 추천 줄을 새로 그린다(계산은 작업 스레드에서) */
+    private void updateSuggestions() {
+        if (toolbar == null) return;
+        InputConnection ic = getCurrentInputConnection();
+        String w = !suggestOn || !fieldSuggest || symbols || panelIcon != 0 || !dictReady || ic == null
+                ? null : currentWord(ic);
+        int seq = ++suggestSeq;
+        if (w == null || w.isEmpty() || Dictionary.keysOf(w, Dictionary.isKoreanWord(w)).isEmpty()) {
+            shownWords = null;
+            toolbar.setSuggestions(null, false);
+            return;
+        }
+        boolean ac = autocorrectOn;
+        worker.execute(() -> {
+            java.util.List<String> list = dict.suggest(w, 3);
+            String fix = ac ? dict.autocorrect(w) : null;
+            main.post(() -> {
+                if (seq != suggestSeq) return;
+                String best = fix != null ? fix : list.isEmpty() ? "" : list.get(0);
+                String second = "";
+                for (String x : list) {
+                    if (!x.equals(best)) {
+                        second = x;
+                        break;
+                    }
+                }
+                shownWords = new String[]{w, best, second};
+                toolbar.setSuggestions(shownWords, fix != null);
+            });
+        });
+    }
+
+    /** 최근 복사한 글 버튼을 보이거나 숨긴다 */
+    private void updateClipChip() {
+        if (toolbar == null) return;
+        boolean fresh = recentClip != null && SystemClock.uptimeMillis() - recentClipTime < CLIP_CHIP_MS;
+        if (!fresh) recentClip = null;
+        toolbar.setClipChip(fresh && !passwordField ? recentClip : null);
+        if (fresh) {
+            main.removeCallbacks(clipExpire);
+            main.postDelayed(clipExpire, CLIP_CHIP_MS - (SystemClock.uptimeMillis() - recentClipTime) + 50);
+        }
+    }
+
+    private final Runnable clipExpire = this::updateClipChip;
+
+    @Override
+    public void onClipChip() {
+        InputConnection ic = getCurrentInputConnection();
+        if (ic == null || recentClip == null) return;
+        commitComposing();
+        ic.commitText(recentClip, 1);
+        recentClip = null;          // 한 번 붙이면 버튼은 사라진다(클립보드 패널에는 남음)
+        updateClipChip();
+    }
+
+    @Override
+    public void onSuggestion(int index) {
+        InputConnection ic = getCurrentInputConnection();
+        if (ic == null || shownWords == null) return;
+        String word = shownWords[index];
+        if (word.isEmpty()) return;
+        cheonjiin.reset();
+        ic.finishComposingText();
+        String cur = currentWord(ic);
+        ic.beginBatchEdit();
+        if (cur != null && !cur.isEmpty()) ic.deleteSurroundingText(cur.length(), 0);
+        ic.commitText(word + " ", 1);
+        ic.endBatchEdit();
+        acReplacement = null;
+        learn(word, index == 0 ? 2 : 1);   // 입력한 그대로를 고르면 '아는 말'로
+        if (shift == 1) {
+            shift = 0;
+            autoShifted = false;
+            refresh(false);
+        }
+    }
+
     // ───────────────────────── 도구 막대 / 패널 ─────────────────────────
 
     @Override
@@ -546,6 +814,7 @@ public final class MoaKeyboardService extends InputMethodService
             showKeyboard();
             return;
         }
+        toolbar.setSuggestions(null, false);
         commitComposing();
         if (icon == Icons.CLIPBOARD) captureClip();
         int h = keyboard.getHeight() > 0 ? keyboard.getHeight() : keyboard.getMeasuredHeight();
@@ -635,6 +904,15 @@ public final class MoaKeyboardService extends InputMethodService
             if (TextUtils.isEmpty(t)) return;
             String s = t.toString();
             if (s.trim().isEmpty()) return;
+            boolean isNew = clips.isEmpty() || !clips.get(0).equals(s);
+            if (isNew) {
+                // 민감한 내용(비밀번호 등)으로 표시된 복사는 버튼으로 보여 주지 않는다
+                android.os.PersistableBundle ex = clip.getDescription().getExtras();
+                boolean sensitive = ex != null && ex.getBoolean("android.content.extra.IS_SENSITIVE", false);
+                recentClip = sensitive ? null : s;
+                recentClipTime = SystemClock.uptimeMillis();
+                updateClipChip();
+            }
             clips.remove(s);
             clips.add(0, s);
             while (clips.size() > MAX_CLIPS) clips.remove(clips.size() - 1);

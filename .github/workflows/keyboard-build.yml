@@ -33,7 +33,7 @@ jobs:
       - name: 한글 조합 테스트 + APK 빌드
         run: |
           chmod +x gradlew
-          ./gradlew --no-daemon testReleaseUnitTest --tests 'kr.moa.keyboard.HangulComposerTest' assembleRelease
+          ./gradlew --no-daemon testReleaseUnitTest --tests 'kr.moa.keyboard.HangulComposerTest' --tests 'kr.moa.keyboard.DanmoeumCheonjiinTest' --tests 'kr.moa.keyboard.DictionaryTest' assembleRelease
           cp app/build/outputs/apk/release/app-release.apk moa-keyboard.apk
 
       - name: 빌드 파일 올리기 (3일 보관)

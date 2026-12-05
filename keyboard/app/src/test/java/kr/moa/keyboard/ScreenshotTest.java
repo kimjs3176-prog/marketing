@@ -27,12 +27,15 @@ public class ScreenshotTest {
         shot(name, theme, korean, Layouts.KO_QWERTY, shifted, symbols, shiftState, enter);
     }
 
+    private java.util.function.Consumer<ToolbarView> toolbarSetup = t -> { };
+
     private void shot(String name, KbTheme theme, boolean korean, String ko, boolean shifted, boolean symbols,
                       int shiftState, String enter) throws Exception {
         Context c = RuntimeEnvironment.getApplication();
         int width = 1280;
         ToolbarView tb = new ToolbarView(c);
         tb.setTheme(theme);
+        toolbarSetup.accept(tb);
         KeyboardView kv = new KeyboardView(c);
         kv.setTheme(theme);
         kv.setRowHeight(52);
@@ -68,6 +71,11 @@ public class ScreenshotTest {
         shot("ko-shift-dark", KbTheme.DARK, true, true, false, 1, "완료");
         shot("en-light", KbTheme.LIGHT, false, false, false, 0, null);
         shot("sym-dark", KbTheme.DARK, true, false, true, 0, null);
+        toolbarSetup = t -> t.setSuggestions(new String[]{"안녕하세오", "안녕하세요", "안녕히"}, true);
+        shot("suggest-light", KbTheme.LIGHT, true, false, false, 0, null);
+        toolbarSetup = t -> t.setClipChip("서울특별시 서초구 강남대로 123, 4층 회의실");
+        shot("clipchip-dark", KbTheme.DARK, true, false, false, 0, null);
+        toolbarSetup = t -> { };
         shot("danmoeum-light", KbTheme.LIGHT, true, Layouts.KO_DANMOEUM, false, false, 0, null);
         shot("cheonjiin-light", KbTheme.LIGHT, true, Layouts.KO_CHEONJIIN, false, false, 0, null);
         shot("cheonjiin-dark", KbTheme.DARK, true, Layouts.KO_CHEONJIIN, false, false, 0, "검색");

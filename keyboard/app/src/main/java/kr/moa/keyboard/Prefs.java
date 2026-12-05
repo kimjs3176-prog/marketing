@@ -12,6 +12,7 @@ public final class Prefs {
     public static final String HEIGHT = "height";           // small | normal | large
     public static final String KO_LAYOUT = "ko_layout";     // qwerty | danmoeum | cheonjiin
     public static final String NUMBER_ROW = "number_row";
+    public static final String EXTRA_BOTTOM = "extra_bottom";   // 아래 여백 더하기(dp)
     public static final String KO_ON_EN = "ko_on_en";       // 영문 자판에 한글 작게 표시
     public static final String VIBRATE = "vibrate";
     public static final String SOUND = "sound";
@@ -20,6 +21,10 @@ public final class Prefs {
     public static final String KOREAN = "korean";           // 마지막 언어
     public static final String RECENT_EMOJI = "recent_emoji";
     public static final String CLIPS = "clips";
+    public static final String SUGGEST = "suggest";               // 단어 추천 표시
+    public static final String AUTOCORRECT = "autocorrect";       // 오타 자동 수정
+    public static final String USER_WORDS = "user_words";         // 익힌 단어 {단어: 횟수}
+    public static final String USER_WORDS_RESET = "user_words_reset";
 
     private Prefs() {
     }
