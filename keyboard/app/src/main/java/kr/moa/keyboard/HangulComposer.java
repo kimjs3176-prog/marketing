@@ -41,6 +41,17 @@ public final class HangulComposer {
         danmoeum = on;
     }
 
+    /** 같은 자음 두 번 → 쌍자음 (단모음 자판은 항상 켜짐) */
+    private boolean doubleCons;
+
+    public void setDoubleConsonant(boolean on) {
+        doubleCons = on;
+    }
+
+    private boolean dc() {
+        return danmoeum || doubleCons;
+    }
+
     /** 조합 상태 한 단계 (0 = 없음) */
     private static final class State {
         final char cho, jung, jong;
@@ -125,7 +136,7 @@ public final class HangulComposer {
                 return done;
             }
             // 받침이 있는데 모음이 옴 → 받침(의 뒷부분)을 다음 글자 초성으로 넘긴다
-            char[] split = splitJong(s.jong, danmoeum);
+            char[] split = splitJong(s.jong, dc());
             String done = render(new State(s.cho, s.jung, split[0]));
             stack.clear();
             push(new State(split[1], '\0', '\0'));
@@ -138,7 +149,7 @@ public final class HangulComposer {
             push(new State(c, '\0', '\0'));
             return "";
         }
-        if (danmoeum && s.cho != 0 && s.jung == 0) {
+        if (dc() && s.cho != 0 && s.jung == 0) {
             char d = combine(DOUBLE_CONS, s.cho, c);       // ㄱㄱ → ㄲ
             if (d != 0) {
                 push(new State(d, '\0', '\0'));
@@ -153,7 +164,7 @@ public final class HangulComposer {
                 }
             } else {
                 char j = combine(JONG_PAIRS, s.jong, c);     // 겹받침?
-                if (j == 0 && danmoeum) j = combine(DOUBLE_JONG, s.jong, c);
+                if (j == 0 && dc()) j = combine(DOUBLE_JONG, s.jong, c);
                 if (j != 0) {
                     push(new State(s.cho, s.jung, j));
                     return "";

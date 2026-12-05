@@ -78,6 +78,8 @@ public final class MoaKeyboardService extends InputMethodService
     private boolean numberRow = true;
     private boolean koOnEnglish = true;
     private boolean split;
+    private boolean longDouble = true;
+    private boolean shiftChorded;   // ⇧ 를 누른 채 친 글자가 있음
     private int field = Layouts.FIELD_NORMAL;
     private String layoutKey = "";
 
@@ -270,6 +272,8 @@ public final class MoaKeyboardService extends InputMethodService
         applyBottomPadding();
         koOnEnglish = prefs.getBoolean(Prefs.KO_ON_EN, true);
         split = prefs.getBoolean(Prefs.SPLIT, false);
+        longDouble = prefs.getBoolean(Prefs.LONG_DOUBLE, true);
+        hangul.setDoubleConsonant(prefs.getBoolean(Prefs.DOUBLE_TAP, false));
         if (keyboard != null) {
             keyboard.setLongPressMs(prefs.getInt(Prefs.LONG_PRESS, 450));
             keyboard.setTouchBias(prefs.getFloat(Prefs.TOUCH_BX, 0f), prefs.getFloat(Prefs.TOUCH_BY, 0f),
@@ -339,11 +343,11 @@ public final class MoaKeyboardService extends InputMethodService
 
     private void refresh(boolean force) {
         if (keyboard == null) return;
-        String key = korean + "|" + koLayout + "|" + (shift > 0) + "|" + symbols + "|" + symPage + "|" + numberRow + "|" + field + "|" + koOnEnglish + "|" + split;
+        String key = korean + "|" + koLayout + "|" + (shift > 0) + "|" + symbols + "|" + symPage + "|" + numberRow + "|" + field + "|" + koOnEnglish + "|" + split + "|" + longDouble;
         if (force || !key.equals(layoutKey)) {
             layoutKey = key;
             java.util.List<java.util.List<Key>> rows = Layouts.build(korean, koLayout, shift > 0, symbols,
-                    symPage, numberRow, field, koOnEnglish);
+                    symPage, numberRow, field, koOnEnglish, longDouble);
             boolean cji = korean && !symbols && Layouts.KO_CHEONJIIN.equals(koLayout);
             keyboard.setRows(split && !cji ? Layouts.split(rows) : rows);
         }
@@ -491,12 +495,26 @@ public final class MoaKeyboardService extends InputMethodService
             commitComposing();
             ic.commitText(s, 1);
         }
-        if (shift == 1) {
+        if (shift == 1 && keyboard != null && keyboard.isShiftHeld()) {
+            shiftChorded = true;   // ⇧ 를 누른 채 치는 중: 뗄 때까지 유지
+        } else if (shift == 1) {
             shift = 0;
             autoShifted = false;
             refresh(false);
         }
         updateAutoShift();
+    }
+
+    @Override
+    public void onShiftReleased() {
+        if (shiftChorded) {
+            shiftChorded = false;
+            if (shift == 1) {
+                shift = 0;
+                autoShifted = false;
+                refresh(false);
+            }
+        }
     }
 
     private boolean cheonjiinMode() {
@@ -619,6 +637,10 @@ public final class MoaKeyboardService extends InputMethodService
             return true;
         }
         if (k.hint != null) {
+            if (korean && !symbols && k.hint.length() == 1 && HangulComposer.isJamo(k.hint.charAt(0))) {
+                typeText(k.hint);   // ㄲ 등은 조합기로 넣어야 글자가 이어진다(까, 낚)
+                return true;
+            }
             commitComposing();
             InputConnection ic = getCurrentInputConnection();
             if (ic != null) ic.commitText(k.hint, 1);

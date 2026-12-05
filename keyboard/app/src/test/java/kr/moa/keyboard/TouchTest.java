@@ -33,6 +33,7 @@ public class TouchTest {
             public void onSpaceSwipe(int s) { }
             public void onPressFeedback(Key k) { }
             public boolean preferAlt(Key p, Key a) { return preferAlt; }
+            public void onShiftReleased() { }
         });
         kv.measure(View.MeasureSpec.makeMeasureSpec(1280, View.MeasureSpec.EXACTLY),
                 View.MeasureSpec.makeMeasureSpec(0, View.MeasureSpec.UNSPECIFIED));

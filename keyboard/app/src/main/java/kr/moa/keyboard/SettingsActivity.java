@@ -73,6 +73,12 @@ public final class SettingsActivity extends Activity {
         note(body, "단모음: 같은 키를 두 번 누르면 ㅏ→ㅑ, ㅗ→ㅛ, ㄱ→ㄲ, ㅅ→ㅆ\n"
                 + "천지인: ㅣㆍㅡ 로 모음을 만들고, 자음 키를 거듭 누르면 ㄱ→ㅋ→ㄲ. 같은 자음을 이어 쓰려면 스페이스로 끊습니다.");
 
+        toggle(body, "길게 눌러 쌍자음", "ㄱ 을 길게 누르면 ㄲ, ㅐ 는 ㅒ (키 오른쪽 위에 ㄲ 로 표시)",
+                Prefs.LONG_DOUBLE, true);
+        toggle(body, "같은 자음 두 번 → 쌍자음", "ㄱㄱ → ㄲ, ㅅㅅ → ㅆ (받침도: 가ㅅㅅ → 갔). 쿼티(두벌식)에서",
+                Prefs.DOUBLE_TAP, false);
+        note(body, "⇧ 를 누른 채로 치면 손을 뗄 때까지 계속 쌍자음이 들어갑니다.");
+
         section(body, "모양");
         radio(body, "테마", Prefs.THEME, "system",
                 new String[]{"system", "light", "dark"},

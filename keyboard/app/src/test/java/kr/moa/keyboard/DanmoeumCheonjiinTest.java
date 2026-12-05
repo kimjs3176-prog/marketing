@@ -30,6 +30,38 @@ public class DanmoeumCheonjiinTest {
         assertEquals("ㅋㅋ", dm("ㅋㅋ"));
     }
 
+    private static String dc(String jamo) {
+        HangulComposer h = new HangulComposer();
+        h.setDoubleConsonant(true);
+        StringBuilder out = new StringBuilder();
+        for (char c : jamo.toCharArray()) out.append(h.input(c));
+        return out + h.composing();
+    }
+
+    @Test
+    public void qwertyDoubleTapConsonant() {
+        assertEquals("까치", dc("ㄱㄱㅏㅊㅣ"));
+        assertEquals("빵", dc("ㅂㅂㅏㅇ"));
+        assertEquals("갔다", dc("ㄱㅏㅅㅅㄷㅏ"));
+        assertEquals("각고", dc("ㄱㅏㄱㄱㅗ"));      // 쌍받침 뒤 모음 → 나눔
+        assertEquals("야", dc("ㅇㅑ"));              // 모음은 그대로(두벌식)
+        assertEquals("아아", dc("ㅇㅏㅇㅏ"));
+        assertEquals("ㅏㅏ", dc("ㅏㅏ"));            // 단모음 규칙(ㅏㅏ→ㅑ)은 켜지지 않음
+    }
+
+    @Test
+    public void longPressHintsAreDoubles() {
+        java.util.List<java.util.List<Key>> rows = Layouts.build(true, Layouts.KO_QWERTY, false, false, 0, true,
+                Layouts.FIELD_NORMAL, true, true);
+        StringBuilder hints = new StringBuilder();
+        for (Key k : rows.get(1)) if (k.hint != null) hints.append(k.hint);
+        assertEquals("ㅃㅉㄸㄲㅆ_<>ㅒㅖ", hints.toString());
+        rows = Layouts.build(true, Layouts.KO_QWERTY, false, false, 0, true, Layouts.FIELD_NORMAL, true, false);
+        hints.setLength(0);
+        for (Key k : rows.get(1)) if (k.hint != null) hints.append(k.hint);
+        assertEquals("+×÷=/_<>[]", hints.toString());
+    }
+
     /** 천지인 키 열을 누른 결과. ' ' 는 스페이스(끊기) */
     private static String cji(String keys) {
         HangulComposer h = new HangulComposer();

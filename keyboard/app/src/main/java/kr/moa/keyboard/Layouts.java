@@ -62,6 +62,34 @@ public final class Layouts {
     /** @param koOnEnglish 영문 자판 키에 같은 자리 두벌식 자모를 작게 표시 */
     public static List<List<Key>> build(boolean korean, String koLayout, boolean shifted, boolean symbols,
                                         int symPage, boolean numberRow, int field, boolean koOnEnglish) {
+        return build(korean, koLayout, shifted, symbols, symPage, numberRow, field, koOnEnglish, true);
+    }
+
+    /** 홑자음 → 길게 누르면 들어갈 쌍자음(쌍모음) */
+    private static final String DOUBLE_FROM = "ㅂㅈㄷㄱㅅㅐㅔ";
+    private static final String DOUBLE_TO = "ㅃㅉㄸㄲㅆㅒㅖ";
+
+    /** @param longDouble 한글 자판에서 ㄱ 을 길게 누르면 ㄲ (힌트도 ㄲ 로 표시) */
+    public static List<List<Key>> build(boolean korean, String koLayout, boolean shifted, boolean symbols,
+                                        int symPage, boolean numberRow, int field, boolean koOnEnglish,
+                                        boolean longDouble) {
+        List<List<Key>> rows = buildRows(korean, koLayout, shifted, symbols, symPage, numberRow, field, koOnEnglish);
+        if (korean && !symbols && longDouble && !KO_CHEONJIIN.equals(koLayout)) {
+            for (List<Key> row : rows) {
+                for (int i = 0; i < row.size(); i++) {
+                    Key k = row.get(i);
+                    if (k.code != Key.TEXT || k.label == null || k.label.length() != 1) continue;
+                    int d = DOUBLE_FROM.indexOf(k.label.charAt(0));
+                    if (d >= 0) row.set(i, new Key(Key.TEXT, k.label, k.text,
+                            String.valueOf(DOUBLE_TO.charAt(d)), k.width, false));
+                }
+            }
+        }
+        return rows;
+    }
+
+    private static List<List<Key>> buildRows(boolean korean, String koLayout, boolean shifted, boolean symbols,
+                                             int symPage, boolean numberRow, int field, boolean koOnEnglish) {
         List<List<Key>> rows = new ArrayList<>();
         if (symbols) {
             rows.add(numberRow());

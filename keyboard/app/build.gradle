@@ -10,8 +10,8 @@ android {
         applicationId 'kr.moa.keyboard'
         minSdk 26
         targetSdk 35
-        versionCode 5
-        versionName '1.4'
+        versionCode 6
+        versionName '1.5'
     }
 
     // 같은 키로 서명해야 새 버전을 덮어 설치(업데이트)할 수 있다.

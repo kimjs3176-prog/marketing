@@ -32,6 +32,9 @@ public final class KeyboardView extends View {
 
         /** 두 키 경계를 눌렀을 때: 단어가 되는 쪽이 alt 면 true */
         boolean preferAlt(Key primary, Key alt);
+
+        /** ⇧ 에서 손을 뗌 */
+        void onShiftReleased();
     }
 
     private long longPressMs = 450;
@@ -282,10 +285,11 @@ public final class KeyboardView extends View {
         drawText(c, k.label, cx, cy, size, theme.text, k.func);
         if (k.hint != null) {
             text.setTypeface(Typeface.DEFAULT);
-            text.setTextSize(rowHeight * 0.19f);
+            boolean jamo = k.hint.length() == 1 && HangulComposer.isJamo(k.hint.charAt(0));
+            text.setTextSize(rowHeight * (jamo ? 0.26f : 0.19f));   // 한글 자모는 작게 보여서 더 크게
             text.setColor(theme.subText);
-            float hx = cx + (k.w / 2f) - 3 * dp - rowHeight * 0.17f;
-            float hy = k.y + 4 * dp + rowHeight * 0.25f;
+            float hx = cx + (k.w / 2f) - 3 * dp - rowHeight * (jamo ? 0.21f : 0.17f);
+            float hy = k.y + 4 * dp + rowHeight * (jamo ? 0.29f : 0.25f);
             c.drawText(k.hint, hx, hy, text);
         }
         if (k.sub != null) {   // 영문 키의 같은 자리 한글 (오른쪽 아래)
@@ -447,11 +451,23 @@ public final class KeyboardView extends View {
         // 글자 키는 처음 닿은 자리의 키로 정한다(누르는 동안 손가락이 조금 굴러도 바뀌지 않음)
     }
 
+    /** ⇧ 를 누르고 있는 중인가 (누른 채 다른 키 치기) */
+    public boolean isShiftHeld() {
+        for (int i = 0; i < pointers.size(); i++) {
+            if (pointers.valueAt(i).key.code == Key.SHIFT) return true;
+        }
+        return false;
+    }
+
     private void up(int id) {
         Pointer p = pointers.get(id);
         if (p == null) return;
         cancelPending(p);
         pointers.remove(id);
+        if (p.key.code == Key.SHIFT && listener != null) {
+            listener.onShiftReleased();
+            return;
+        }
         if (!p.done && !p.longFired && !p.swiping) fireTap(p);
     }
 

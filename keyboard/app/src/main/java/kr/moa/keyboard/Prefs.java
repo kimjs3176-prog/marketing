@@ -12,6 +12,8 @@ public final class Prefs {
     public static final String HEIGHT = "height";           // small | normal | large
     public static final String KO_LAYOUT = "ko_layout";     // qwerty | danmoeum | cheonjiin
     public static final String NUMBER_ROW = "number_row";
+    public static final String LONG_DOUBLE = "long_double";       // 길게 눌러 쌍자음
+    public static final String DOUBLE_TAP = "double_tap_cons";    // 같은 자음 두 번 → 쌍자음
     public static final String LONG_PRESS = "long_press_ms";    // 길게 누르기 시간(ms)
     public static final String SPLIT = "split";                 // 분리형 자판
     public static final String TOUCH_LEARN = "touch_learn";     // 손버릇 보정
