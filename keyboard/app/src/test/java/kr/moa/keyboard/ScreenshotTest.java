@@ -29,6 +29,7 @@ public class ScreenshotTest {
 
     private java.util.function.Consumer<ToolbarView> toolbarSetup = t -> { };
     private boolean splitShot;
+    private java.util.List<java.util.List<Key>> rowsOverride;
 
     private void shot(String name, KbTheme theme, boolean korean, String ko, boolean shifted, boolean symbols,
                       int shiftState, String enter) throws Exception {
@@ -42,9 +43,13 @@ public class ScreenshotTest {
         kv.setRowHeight(52);
         java.util.List<java.util.List<Key>> rows = Layouts.build(korean, ko, shifted, symbols, 0, true,
                 Layouts.FIELD_NORMAL);
+        if (rowsOverride != null) {
+            rows = rowsOverride;
+            kv.setRowHeight(65);
+        }
         kv.setRows(splitShot ? Layouts.split(rows) : rows);
         kv.setShiftState(shiftState);
-        kv.setSpaceLabel(symbols ? "" : korean ? "한국어" : "English");
+        kv.setSpaceLabel(symbols || rowsOverride != null ? "" : korean ? "한국어" : "English");
         kv.setEnter(enter, Icons.ENTER);
         int ws = View.MeasureSpec.makeMeasureSpec(width, View.MeasureSpec.EXACTLY);
         int hs = View.MeasureSpec.makeMeasureSpec(0, View.MeasureSpec.UNSPECIFIED);
@@ -81,6 +86,15 @@ public class ScreenshotTest {
         toolbarSetup = t -> { };
         splitShot = true;
         shot("split-light", KbTheme.LIGHT, true, false, false, 0, null);
+        splitShot = false;
+        rowsOverride = Layouts.numpad(Layouts.PAD_PHONE);
+        shot("numpad-light", KbTheme.LIGHT, true, false, false, 0, null);
+        rowsOverride = null;
+        toolbarSetup = t -> t.setStatus("한국어  ·  한/영 키 또는 Shift+Space 로 바꾸기");
+        shot("hwbar-dark", KbTheme.DARK, true, false, false, 0, null);
+        toolbarSetup = t -> t.setSuggestions(new String[]{"ㅇㄴ", "안녕하세요. 좋은 하루 되세요!", ""}, true);
+        shot("shortcut-light", KbTheme.LIGHT, true, false, false, 0, null);
+        toolbarSetup = t -> { };
         splitShot = false;
         shot("danmoeum-light", KbTheme.LIGHT, true, Layouts.KO_DANMOEUM, false, false, 0, null);
         shot("cheonjiin-light", KbTheme.LIGHT, true, Layouts.KO_CHEONJIIN, false, false, 0, null);

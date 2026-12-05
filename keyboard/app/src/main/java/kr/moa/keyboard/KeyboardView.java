@@ -35,6 +35,18 @@ public final class KeyboardView extends View {
 
         /** ⇧ 에서 손을 뗌 */
         void onShiftReleased();
+
+        /** ⌫ 를 누른 채 왼쪽으로 밂: 커서 앞 단어 words 개를 선택해 보여 준다 */
+        void onDeleteSwipe(int words);
+
+        /** ⌫ 밀기를 끝냄(손을 뗌): 선택한 만큼 지운다 */
+        void onDeleteSwipeEnd();
+    }
+
+    private boolean deleteSwipe = true;
+
+    public void setDeleteSwipe(boolean on) {
+        deleteSwipe = on;
     }
 
     private long longPressMs = 450;
@@ -70,6 +82,8 @@ public final class KeyboardView extends View {
         boolean swiping;     // 스페이스바 커서 이동 중
         float downX, lastX;
         Runnable pending;
+        boolean delSwipe;    // ⌫ 를 밀어 단어 선택 중
+        int delWords;
         Key alt;             // 경계를 눌렀을 때 다른 후보
     }
 
@@ -394,7 +408,7 @@ public final class KeyboardView extends View {
         // 빠르게 칠 때: 아직 떼지 않은 다른 키는 먼저 입력해 순서를 지킨다
         for (int i = 0; i < pointers.size(); i++) {
             Pointer o = pointers.valueAt(i);
-            if (!o.done && !o.longFired && !o.swiping) {
+            if (!o.done && !o.longFired && !o.swiping && !o.delSwipe) {
                 cancelPending(o);
                 o.done = true;
                 fireTap(o);
@@ -420,6 +434,14 @@ public final class KeyboardView extends View {
         if (k.code == Key.SHIFT) {
             p.done = true;
             fire(k);
+        } else if (k.code == Key.DELETE && deleteSwipe) {
+            // 밀어서 지우기를 쓰려면 누르는 순간 지우지 않는다: 뗄 때 한 번, 길게 누르면 반복
+            p.pending = () -> {
+                p.done = true;
+                fire(p.key);
+                scheduleRepeat(p, REPEAT_MS);
+            };
+            handler.postDelayed(p.pending, REPEAT_START_MS);
         } else if (k.repeatable()) {
             p.done = true;
             fire(k);
@@ -432,6 +454,22 @@ public final class KeyboardView extends View {
     private void move(int id, float x, float y) {
         Pointer p = pointers.get(id);
         if (p == null || p.done || p.longFired) return;
+        if (p.key.code == Key.DELETE && deleteSwipe) {
+            float dx = p.downX - x;
+            if (!p.delSwipe && dx > 18 * dp) {
+                p.delSwipe = true;
+                cancelPending(p);
+            }
+            if (p.delSwipe) {
+                int n = Math.max(0, (int) ((dx - 18 * dp) / Math.max(20 * dp, unitW * 0.7f)) + 1);
+                if (dx < 18 * dp) n = 0;
+                if (n != p.delWords) {
+                    p.delWords = n;
+                    if (listener != null) listener.onDeleteSwipe(n);
+                }
+            }
+            return;
+        }
         if (p.key.code == Key.SPACE) {
             float step = 12 * dp;
             if (!p.swiping && Math.abs(x - p.downX) > 18 * dp) {
@@ -466,6 +504,10 @@ public final class KeyboardView extends View {
         pointers.remove(id);
         if (p.key.code == Key.SHIFT && listener != null) {
             listener.onShiftReleased();
+            return;
+        }
+        if (p.delSwipe) {
+            if (listener != null) listener.onDeleteSwipeEnd();
             return;
         }
         if (!p.done && !p.longFired && !p.swiping) fireTap(p);
@@ -535,7 +577,11 @@ public final class KeyboardView extends View {
     }
 
     private void clearPointers() {
-        for (int i = 0; i < pointers.size(); i++) cancelPending(pointers.valueAt(i));
+        for (int i = 0; i < pointers.size(); i++) {
+            Pointer p = pointers.valueAt(i);
+            cancelPending(p);
+            if (p.delSwipe && listener != null) listener.onDeleteSwipe(0);   // 선택만 풀고 지우지 않음
+        }
         pointers.clear();
     }
 

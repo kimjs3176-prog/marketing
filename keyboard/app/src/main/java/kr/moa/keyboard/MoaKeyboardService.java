@@ -89,6 +89,31 @@ public final class MoaKeyboardService extends InputMethodService
 
     private ClipboardManager clipboard;
     private final ArrayList<String> clips = new ArrayList<>();
+    private final ArrayList<String> pinned = new ArrayList<>();   // 📌 고정한 글 (지워지지 않음)
+
+    // 상용구
+    private Shortcuts shortcuts = new Shortcuts();
+    private String shortcutToken;   // 추천 줄에 상용구를 보여 주는 중이면 그 줄임말
+
+    // 숫자 패드
+    private boolean numpadOn = true;
+    private boolean numberField;    // 숫자·전화번호·날짜 칸
+    private boolean numpad;         // 지금 숫자 패드를 보여 주는 중
+    private int padKind = Layouts.PAD_NUMBER;
+
+    // ⌫ 밀어서 지우기
+    private int dsAnchor = -1;      // 밀기 시작할 때 커서 위치
+    private int dsWords;
+
+    // 떠 있는 자판
+    private FrameLayout frame;      // 입력 창 전체 (떠 있을 때는 투명한 큰 판)
+    private View handle;            // 떠 있는 자판을 옮기는 손잡이
+    private boolean floating;
+    private float floatX = 0.5f, floatY = 1f;
+
+    // 외장 키보드
+    private boolean hwMode;         // 외장 키보드가 연결되어 화면 자판 대신 막대만 보여 줌
+    private boolean altRightAlone;
     private final ClipboardManager.OnPrimaryClipChangedListener clipListener = this::captureClip;
 
     // ───────────────────────── 수명 주기 ─────────────────────────
@@ -102,6 +127,7 @@ public final class MoaKeyboardService extends InputMethodService
         audio = (AudioManager) getSystemService(Context.AUDIO_SERVICE);
         clipboard = (ClipboardManager) getSystemService(Context.CLIPBOARD_SERVICE);
         loadClips();
+        loadPinned();
         learnedResetSeen = prefs.getLong(Prefs.USER_WORDS_RESET, 0);
         worker.execute(this::loadDictionary);
         if (clipboard != null) clipboard.addPrimaryClipChangedListener(clipListener);
@@ -159,6 +185,9 @@ public final class MoaKeyboardService extends InputMethodService
         keyboard.setListener(this);
         content.addView(keyboard, new FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+        handle = new HandleView(this);
+        root.addView(handle, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT,
+                (int) (22 * getResources().getDisplayMetrics().density)));
         root.addView(toolbar, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.WRAP_CONTENT));
         root.addView(content, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT,
@@ -177,11 +206,18 @@ public final class MoaKeyboardService extends InputMethodService
             return insets;
         });
         // 기기에 따라 인셋이 전달되지 않는 경우가 있어, 그려진 위치를 직접 재서 바와 겹치는 만큼도 띄운다
-        root.getViewTreeObserver().addOnGlobalLayoutListener(this::measureNavOverlap);
+        root.getViewTreeObserver().addOnGlobalLayoutListener(() -> {
+            measureNavOverlap();
+            placeFloating();
+        });
+        frame = new FrameLayout(this);
+        frame.addView(root, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT, android.view.Gravity.BOTTOM));
         panel = null;
         panelIcon = 0;
         layoutKey = "";
-        return root;
+        applyFloating();
+        return frame;
     }
 
     @Override
@@ -207,9 +243,14 @@ public final class MoaKeyboardService extends InputMethodService
                     || var == InputType.TYPE_TEXT_VARIATION_WEB_EMAIL_ADDRESS) field = Layouts.FIELD_EMAIL;
             else if (var == InputType.TYPE_TEXT_VARIATION_URI) field = Layouts.FIELD_URL;
         }
-        symbols = cls == InputType.TYPE_CLASS_NUMBER || cls == InputType.TYPE_CLASS_PHONE
+        numberField = cls == InputType.TYPE_CLASS_NUMBER || cls == InputType.TYPE_CLASS_PHONE
                 || cls == InputType.TYPE_CLASS_DATETIME;
+        padKind = cls == InputType.TYPE_CLASS_PHONE ? Layouts.PAD_PHONE
+                : cls == InputType.TYPE_CLASS_DATETIME ? Layouts.PAD_DATETIME : Layouts.PAD_NUMBER;
+        numpad = numberField && numpadOn;
+        symbols = numberField && !numpadOn;
         symPage = 0;
+        dsAnchor = -1;
         // 비밀번호·이메일·주소 칸은 영문으로 시작
         korean = !(password || field != Layouts.FIELD_NORMAL) && prefs.getBoolean(Prefs.KOREAN, true);
         fieldSuggest = cls == InputType.TYPE_CLASS_TEXT && !password && field == Layouts.FIELD_NORMAL
@@ -226,6 +267,7 @@ public final class MoaKeyboardService extends InputMethodService
         }
         shift = 0;
         autoShifted = false;
+        updateHwMode();
 
         showKeyboard();
         updateEnterKey(info);
@@ -274,7 +316,17 @@ public final class MoaKeyboardService extends InputMethodService
         split = prefs.getBoolean(Prefs.SPLIT, false);
         longDouble = prefs.getBoolean(Prefs.LONG_DOUBLE, true);
         hangul.setDoubleConsonant(prefs.getBoolean(Prefs.DOUBLE_TAP, false));
+        shortcuts = Shortcuts.parse(prefs.getString(Prefs.SHORTCUTS, "{}"));
+        numpadOn = prefs.getBoolean(Prefs.NUMPAD, true);
+        boolean fl = prefs.getBoolean(Prefs.FLOATING, false);
+        floatX = prefs.getFloat(Prefs.FLOAT_X, 0.5f);
+        floatY = prefs.getFloat(Prefs.FLOAT_Y, 1f);
+        if (fl != floating) {
+            floating = fl;
+            applyFloating();
+        }
         if (keyboard != null) {
+            keyboard.setDeleteSwipe(prefs.getBoolean(Prefs.DELETE_SWIPE, true));
             keyboard.setLongPressMs(prefs.getInt(Prefs.LONG_PRESS, 450));
             keyboard.setTouchBias(prefs.getFloat(Prefs.TOUCH_BX, 0f), prefs.getFloat(Prefs.TOUCH_BY, 0f),
                     prefs.getBoolean(Prefs.TOUCH_LEARN, true));
@@ -287,13 +339,14 @@ public final class MoaKeyboardService extends InputMethodService
         autocorrectOn = prefs.getBoolean(Prefs.AUTOCORRECT, true);
         if (keyboard != null) {
             keyboard.setTheme(theme);
-            keyboard.setRowHeight(Prefs.rowHeightDp(this) * getResources().getDisplayMetrics().density);
             toolbar.setTheme(theme);
-            root.setBackgroundColor(theme.background);
+            toolbar.setFloating(floating);
+            applyRootBackground();
+            handle.invalidate();
         }
         Window w = getWindow() != null ? getWindow().getWindow() : null;
         if (w != null) {
-            w.setNavigationBarColor(theme.background);
+            w.setNavigationBarColor(floating ? android.graphics.Color.TRANSPARENT : theme.background);
             View decor = w.getDecorView();
             int flags = decor.getSystemUiVisibility();
             flags = theme.dark ? flags & ~View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR
@@ -330,6 +383,13 @@ public final class MoaKeyboardService extends InputMethodService
 
     private void applyBottomPadding() {
         if (root == null) return;
+        if (floating) {   // 떠 있을 때는 바를 피해 위치를 잡으므로 여백이 필요 없다
+            int pb = (int) (6 * getResources().getDisplayMetrics().density);
+            if (root.getPaddingLeft() != 0 || root.getPaddingRight() != 0 || root.getPaddingBottom() != pb) {
+                root.setPadding(0, 0, 0, pb);
+            }
+            return;
+        }
         int extra = (int) (extraBottomDp * getResources().getDisplayMetrics().density);
         int l = Math.max(insetLeft, overlapLeft);
         int r = Math.max(insetRight, overlapRight);
@@ -343,16 +403,39 @@ public final class MoaKeyboardService extends InputMethodService
 
     private void refresh(boolean force) {
         if (keyboard == null) return;
-        String key = korean + "|" + koLayout + "|" + (shift > 0) + "|" + symbols + "|" + symPage + "|" + numberRow + "|" + field + "|" + koOnEnglish + "|" + split + "|" + longDouble;
+        String key = korean + "|" + koLayout + "|" + (shift > 0) + "|" + symbols + "|" + symPage + "|" + numberRow
+                + "|" + field + "|" + koOnEnglish + "|" + split + "|" + longDouble + "|" + numpad + "|" + padKind
+                + "|" + floating;
         if (force || !key.equals(layoutKey)) {
             layoutKey = key;
-            java.util.List<java.util.List<Key>> rows = Layouts.build(korean, koLayout, shift > 0, symbols,
-                    symPage, numberRow, field, koOnEnglish, longDouble);
-            boolean cji = korean && !symbols && Layouts.KO_CHEONJIIN.equals(koLayout);
-            keyboard.setRows(split && !cji ? Layouts.split(rows) : rows);
+            java.util.List<java.util.List<Key>> rows;
+            if (numpad) {
+                rows = Layouts.numpad(padKind);
+            } else {
+                rows = Layouts.build(korean, koLayout, shift > 0, symbols, symPage, numberRow, field,
+                        koOnEnglish, longDouble);
+                if (symbols && numberField) rows = withNumpadReturn(rows);
+                boolean cji = korean && !symbols && Layouts.KO_CHEONJIIN.equals(koLayout);
+                if (split && !cji && !floating) rows = Layouts.split(rows);
+            }
+            float row = Prefs.rowHeightDp(this) * getResources().getDisplayMetrics().density;
+            if (floating) row *= 0.82f;
+            if (numpad) row *= (numberRow ? 5f : 4f) / 4f;   // 글자 자판과 같은 높이로 큼직하게
+            keyboard.setRowHeight(row);
+            keyboard.setRows(rows);
         }
         keyboard.setShiftState(shift);
-        keyboard.setSpaceLabel(symbols ? "" : (korean ? "한국어" : "English"));
+        keyboard.setSpaceLabel(numpad ? "␣" : symbols ? "" : (korean ? "한국어" : "English"));
+    }
+
+    /** 숫자 칸에서 기호 자판을 열었을 때: '가/ABC' 대신 '123' 으로 숫자 패드에 돌아간다 */
+    private static java.util.List<java.util.List<Key>> withNumpadReturn(java.util.List<java.util.List<Key>> rows) {
+        java.util.List<Key> last = rows.get(rows.size() - 1);
+        for (int i = 0; i < last.size(); i++) {
+            Key k = last.get(i);
+            if (k.code == Key.SYMBOL) last.set(i, Key.fn(Key.SYMBOL, "123", k.width));
+        }
+        return rows;
     }
 
     private void updateEnterKey(EditorInfo info) {
@@ -396,7 +479,7 @@ public final class MoaKeyboardService extends InputMethodService
     }
 
     private void updateAutoShift() {
-        if (korean || symbols || !autoCap || shift == 2) return;
+        if (korean || symbols || numpad || !autoCap || shift == 2) return;
         InputConnection ic = getCurrentInputConnection();
         EditorInfo ei = getCurrentInputEditorInfo();
         if (ic == null || ei == null) return;
@@ -445,7 +528,15 @@ public final class MoaKeyboardService extends InputMethodService
                 break;
             case Key.SYMBOL:
                 commitComposing();
-                symbols = !symbols;
+                if (numpad) {                       // 숫자 패드 → 기호
+                    numpad = false;
+                    symbols = true;
+                } else if (symbols && numberField && numpadOn) {   // 기호 → 숫자 패드
+                    symbols = false;
+                    numpad = true;
+                } else {
+                    symbols = !symbols;
+                }
                 symPage = 0;
                 shift = 0;
                 updateAutoShift();
@@ -460,6 +551,7 @@ public final class MoaKeyboardService extends InputMethodService
                 korean = !korean;
                 prefs.edit().putBoolean(Prefs.KOREAN, korean).apply();
                 symbols = false;
+                numpad = false;
                 shift = 0;
                 autoShifted = false;
                 updateAutoShift();
@@ -769,6 +861,20 @@ public final class MoaKeyboardService extends InputMethodService
     private void updateSuggestions() {
         if (toolbar == null) return;
         InputConnection ic = getCurrentInputConnection();
+        shortcutToken = null;
+        if (ic != null && !passwordField && panelIcon == 0 && !numpad && !shortcuts.isEmpty()) {
+            CharSequence after = ic.getTextAfterCursor(1, 0);
+            String token = Shortcuts.tokenBefore(ic.getTextBeforeCursor(40, 0));
+            java.util.List<String> m = after != null && after.length() > 0 && !Character.isWhitespace(after.charAt(0))
+                    ? java.util.Collections.emptyList() : shortcuts.match(token);
+            if (!m.isEmpty()) {
+                ++suggestSeq;
+                shortcutToken = token;
+                shownWords = new String[]{token, m.get(0), m.size() > 1 ? m.get(1) : ""};
+                toolbar.setSuggestions(shownWords, true);
+                return;
+            }
+        }
         String w = !suggestOn || !fieldSuggest || symbols || panelIcon != 0 || !dictReady || ic == null
                 ? null : currentWord(ic);
         int seq = ++suggestSeq;
@@ -829,6 +935,19 @@ public final class MoaKeyboardService extends InputMethodService
         if (word.isEmpty()) return;
         cheonjiin.reset();
         ic.finishComposingText();
+        if (shortcutToken != null) {   // 상용구: 줄임말을 펼친 글로 바꾼다
+            String token = shortcutToken;
+            shortcutToken = null;
+            CharSequence b = ic.getTextBeforeCursor(token.length(), 0);
+            ic.beginBatchEdit();
+            if (b != null && b.toString().equals(token)) ic.deleteSurroundingText(token.length(), 0);
+            boolean space = field == Layouts.FIELD_NORMAL && !word.isEmpty()
+                    && !Character.isWhitespace(word.charAt(word.length() - 1));
+            ic.commitText(index == 0 ? word + " " : (space ? word + " " : word), 1);
+            ic.endBatchEdit();
+            acReplacement = null;
+            return;
+        }
         String cur = currentWord(ic);
         ic.beginBatchEdit();
         if (cur != null && !cur.isEmpty()) ic.deleteSurroundingText(cur.length(), 0);
@@ -841,6 +960,326 @@ public final class MoaKeyboardService extends InputMethodService
             autoShifted = false;
             refresh(false);
         }
+    }
+
+    // ───────────────────────── ⌫ 밀어서 지우기 ─────────────────────────
+
+    @Override
+    public void onDeleteSwipe(int words) {
+        InputConnection ic = getCurrentInputConnection();
+        if (ic == null) return;
+        if (words <= 0) {   // 다시 오른쪽으로 돌아옴: 선택을 풀고 처음 자리로
+            if (dsAnchor >= 0) ic.setSelection(dsAnchor, dsAnchor);
+            dsAnchor = -1;
+            dsWords = 0;
+            return;
+        }
+        if (dsAnchor < 0) {
+            commitComposing();
+            cheonjiin.reset();
+            ic.finishComposingText();
+            android.view.inputmethod.ExtractedText et =
+                    ic.getExtractedText(new android.view.inputmethod.ExtractedTextRequest(), 0);
+            if (et == null || et.selectionEnd < 0) return;
+            dsAnchor = et.startOffset + Math.max(et.selectionStart, et.selectionEnd);
+        }
+        CharSequence before = ic.getTextBeforeCursor(2000, 0);
+        // 선택이 생긴 뒤에는 '커서 앞'이 선택 시작점 앞이 되므로, 처음 자리 기준으로 다시 잰다
+        CharSequence sel = ic.getSelectedText(0);
+        String text = (before == null ? "" : before.toString()) + (sel == null ? "" : sel.toString());
+        int len = wordsBackLength(text, words);
+        dsWords = words;
+        ic.setSelection(dsAnchor - len, dsAnchor);
+    }
+
+    @Override
+    public void onDeleteSwipeEnd() {
+        InputConnection ic = getCurrentInputConnection();
+        if (ic != null && dsAnchor >= 0 && dsWords > 0) {
+            CharSequence sel = ic.getSelectedText(0);
+            if (!TextUtils.isEmpty(sel)) ic.commitText("", 1);
+        }
+        dsAnchor = -1;
+        dsWords = 0;
+        updateAutoShift();
+    }
+
+    /** 글 끝에서 단어 n 개(앞쪽 띄어쓰기 포함)의 길이 */
+    static int wordsBackLength(CharSequence s, int n) {
+        int i = s.length();
+        for (int k = 0; k < n && i > 0; k++) {
+            while (i > 0 && Character.isWhitespace(s.charAt(i - 1))) i--;
+            while (i > 0 && !Character.isWhitespace(s.charAt(i - 1))) i--;
+        }
+        return s.length() - i;
+    }
+
+    // ───────────────────────── 떠 있는 자판 ─────────────────────────
+
+    /** 떠 있는 자판 위쪽의 손잡이: 끌어서 옮긴다 */
+    private final class HandleView extends View {
+        private final android.graphics.Paint paint = new android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG);
+        private float lastX, lastY;
+
+        HandleView(Context c) {
+            super(c);
+            setContentDescription("자판 옮기기");
+        }
+
+        @Override
+        protected void onDraw(android.graphics.Canvas c) {
+            float d = getResources().getDisplayMetrics().density;
+            paint.setColor(theme.subText);
+            float w = 40 * d, h = 4 * d, cx = getWidth() / 2f, cy = getHeight() / 2f + d;
+            c.drawRoundRect(cx - w / 2, cy - h / 2, cx + w / 2, cy + h / 2, h, h, paint);
+        }
+
+        @Override
+        @android.annotation.SuppressLint("ClickableViewAccessibility")
+        public boolean onTouchEvent(android.view.MotionEvent e) {
+            switch (e.getActionMasked()) {
+                case android.view.MotionEvent.ACTION_DOWN:
+                    lastX = e.getRawX();
+                    lastY = e.getRawY();
+                    return true;
+                case android.view.MotionEvent.ACTION_MOVE:
+                    moveFloating(e.getRawX() - lastX, e.getRawY() - lastY);
+                    lastX = e.getRawX();
+                    lastY = e.getRawY();
+                    return true;
+                case android.view.MotionEvent.ACTION_UP:
+                case android.view.MotionEvent.ACTION_CANCEL:
+                    prefs.edit().putFloat(Prefs.FLOAT_X, floatX).putFloat(Prefs.FLOAT_Y, floatY).apply();
+                    return true;
+                default:
+                    return true;
+            }
+        }
+    }
+
+    private float density() {
+        return getResources().getDisplayMetrics().density;
+    }
+
+    /** 떠 있음 ↔ 바닥에 붙음 에 맞게 창 구성을 바꾼다 */
+    private void applyFloating() {
+        if (frame == null || root == null) return;
+        android.util.DisplayMetrics dm = getResources().getDisplayMetrics();
+        FrameLayout.LayoutParams lp = (FrameLayout.LayoutParams) root.getLayoutParams();
+        if (floating) {
+            int w = (int) Math.max(400 * dm.density, Math.min(dm.widthPixels * 0.6f, 560 * dm.density));
+            lp.width = Math.min(w, dm.widthPixels);
+            lp.gravity = android.view.Gravity.TOP | android.view.Gravity.LEFT;
+            frame.setMinimumHeight((int) (dm.heightPixels * 0.85f));
+            handle.setVisibility(View.VISIBLE);
+            root.setElevation(10 * dm.density);
+        } else {
+            lp.width = ViewGroup.LayoutParams.MATCH_PARENT;
+            lp.gravity = android.view.Gravity.BOTTOM;
+            lp.leftMargin = 0;
+            lp.topMargin = 0;
+            frame.setMinimumHeight(0);
+            handle.setVisibility(View.GONE);
+            root.setElevation(0);
+        }
+        root.setLayoutParams(lp);
+        applyRootBackground();
+        applyBottomPadding();
+        if (toolbar != null) toolbar.setFloating(floating);
+    }
+
+    private void applyRootBackground() {
+        if (root == null) return;
+        if (floating) {
+            android.graphics.drawable.GradientDrawable g = new android.graphics.drawable.GradientDrawable();
+            g.setColor(theme.background);
+            g.setCornerRadius(16 * density());
+            g.setStroke((int) Math.max(1, density()), theme.subText & 0x33FFFFFF);
+            root.setBackground(g);
+            root.setClipToOutline(true);
+        } else {
+            root.setBackgroundColor(theme.background);
+            root.setClipToOutline(false);
+        }
+    }
+
+    /** 화면 아래쪽 바와 겹치지 않는 범위에서 저장해 둔 위치에 놓는다 */
+    private void placeFloating() {
+        if (!floating || frame == null || root.getWidth() == 0 || frame.getHeight() == 0) return;
+        int maxX = Math.max(0, frame.getWidth() - root.getWidth());
+        int bottomBar = Math.max(insetBottom, overlapBottomFloating());
+        int maxY = Math.max(0, frame.getHeight() - root.getHeight() - bottomBar);
+        int x = Math.round(floatX * maxX), y = Math.round(floatY * maxY);
+        FrameLayout.LayoutParams lp = (FrameLayout.LayoutParams) root.getLayoutParams();
+        if (lp.leftMargin != x || lp.topMargin != y) {
+            lp.leftMargin = x;
+            lp.topMargin = y;
+            root.setLayoutParams(lp);
+        }
+    }
+
+    /** 떠 있을 때 화면 맨 아래 바의 높이 */
+    private int overlapBottomFloating() {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) return 0;
+        android.view.WindowManager wm = getSystemService(android.view.WindowManager.class);
+        if (wm == null) return 0;
+        return wm.getCurrentWindowMetrics().getWindowInsets()
+                .getInsets(WindowInsets.Type.navigationBars() | WindowInsets.Type.tappableElement()).bottom;
+    }
+
+    private void moveFloating(float dx, float dy) {
+        if (frame == null) return;
+        int maxX = Math.max(1, frame.getWidth() - root.getWidth());
+        int maxY = Math.max(1, frame.getHeight() - root.getHeight() - Math.max(insetBottom, overlapBottomFloating()));
+        FrameLayout.LayoutParams lp = (FrameLayout.LayoutParams) root.getLayoutParams();
+        floatX = Math.max(0f, Math.min(1f, (lp.leftMargin + dx) / maxX));
+        floatY = Math.max(0f, Math.min(1f, (lp.topMargin + dy) / maxY));
+        placeFloating();
+    }
+
+    private void toggleFloating() {
+        if (hwMode) return;
+        floating = !floating;
+        prefs.edit().putBoolean(Prefs.FLOATING, floating).apply();
+        applyFloating();
+        loadSettings();
+        refresh(true);
+    }
+
+    @Override
+    public void onComputeInsets(Insets outInsets) {
+        super.onComputeInsets(outInsets);
+        if (!floating || frame == null || root == null || !root.isShown() || getWindow() == null) return;
+        // 떠 있을 때: 앱 화면은 줄이지 않고, 자판이 있는 곳만 터치를 받는다(나머지는 앱으로)
+        View decor = getWindow().getWindow().getDecorView();
+        int h = decor.getHeight();
+        outInsets.contentTopInsets = h;
+        outInsets.visibleTopInsets = h;
+        int[] loc = new int[2];
+        root.getLocationInWindow(loc);
+        outInsets.touchableInsets = Insets.TOUCHABLE_INSETS_REGION;
+        outInsets.touchableRegion.set(loc[0], loc[1], loc[0] + root.getWidth(), loc[1] + root.getHeight());
+    }
+
+    // ───────────────────────── 외장 키보드 ─────────────────────────
+
+    private boolean hardKeyboard() {
+        android.content.res.Configuration c = getResources().getConfiguration();
+        return c.keyboard != android.content.res.Configuration.KEYBOARD_NOKEYS
+                && c.hardKeyboardHidden == android.content.res.Configuration.HARDKEYBOARDHIDDEN_NO;
+    }
+
+    @Override
+    public boolean onEvaluateInputViewShown() {
+        if (hardKeyboard() && prefs != null && prefs.getBoolean(Prefs.HW_BAR, true)) return true;
+        return super.onEvaluateInputViewShown();
+    }
+
+    /** 외장 키보드가 있으면 화면 자판을 접고 도구 막대(언어 표시)만 둔다 */
+    private void updateHwMode() {
+        hwMode = hardKeyboard() && prefs.getBoolean(Prefs.HW_BAR, true);
+        if (hwMode) {   // 외장 키보드는 일반 두벌식 규칙으로
+            hangul.setDanmoeum(false);
+            hangul.setDoubleConsonant(false);
+            if (floating) {
+                floating = false;
+                applyFloating();
+            }
+        }
+        updateHwStatus();
+    }
+
+    private void updateHwStatus() {
+        if (toolbar == null) return;
+        toolbar.setStatus(hwMode ? (korean ? "한국어" : "English") + "  ·  한/영 키 또는 Shift+Space 로 바꾸기" : null);
+    }
+
+    private static final String HW_JAMO = "ㅁㅠㅊㅇㄷㄹㅎㅗㅑㅓㅏㅣㅡㅜㅐㅔㅂㄱㄴㅅㅕㅍㅈㅌㅛㅋ";   // a~z
+    private static final String HW_JAMO_SHIFT = "ㅁㅠㅊㅇㄸㄹㅎㅗㅑㅓㅏㅣㅡㅜㅒㅖㅃㄲㄴㅆㅕㅍㅉㅌㅛㅋ";
+
+    /** 외장 키보드 글쇠 → 두벌식 자모 (해당 없으면 0) */
+    static char hwJamo(int keyCode, boolean shift) {
+        if (keyCode < KeyEvent.KEYCODE_A || keyCode > KeyEvent.KEYCODE_Z) return 0;
+        return (shift ? HW_JAMO_SHIFT : HW_JAMO).charAt(keyCode - KeyEvent.KEYCODE_A);
+    }
+
+    private static boolean isLangKey(int keyCode, KeyEvent e) {
+        return keyCode == KeyEvent.KEYCODE_LANGUAGE_SWITCH || keyCode == KeyEvent.KEYCODE_KANA
+                || (keyCode == KeyEvent.KEYCODE_SPACE && e.isShiftPressed() && !e.isCtrlPressed()
+                && !e.isAltPressed() && !e.isMetaPressed());
+    }
+
+    private boolean fromHardware(KeyEvent e) {
+        return e.getDeviceId() != android.view.KeyCharacterMap.VIRTUAL_KEYBOARD && getCurrentInputConnection() != null;
+    }
+
+    private static boolean plainOrShift(KeyEvent e) {
+        return !e.isCtrlPressed() && !e.isAltPressed() && !e.isMetaPressed() && !e.isFunctionPressed();
+    }
+
+    private void hwToggleLanguage() {
+        hwFinishComposing();
+        korean = !korean;
+        prefs.edit().putBoolean(Prefs.KOREAN, korean).apply();
+        symbols = false;
+        numpad = false;
+        shift = 0;
+        updateHwStatus();
+        refresh(false);
+    }
+
+    private void hwFinishComposing() {
+        InputConnection ic = getCurrentInputConnection();
+        if (hangul.isComposing() || cheonjiin.isActive()) {
+            cheonjiin.reset();
+            if (ic != null) ic.finishComposingText();
+        }
+    }
+
+    @Override
+    public boolean onKeyDown(int keyCode, KeyEvent e) {
+        if (!fromHardware(e)) return super.onKeyDown(keyCode, e);
+        if (keyCode == KeyEvent.KEYCODE_ALT_RIGHT) {   // 한국어 자판의 한/영 키는 오른쪽 Alt 로 오는 경우가 많다
+            if (e.getRepeatCount() == 0) altRightAlone = true;
+            return true;
+        }
+        altRightAlone = false;
+        if (isLangKey(keyCode, e)) {
+            if (e.getRepeatCount() == 0) hwToggleLanguage();
+            return true;
+        }
+        InputConnection ic = getCurrentInputConnection();
+        char j = korean && plainOrShift(e) ? hwJamo(keyCode, e.isShiftPressed()) : 0;
+        if (j != 0) {
+            String done = hangul.input(j);
+            ic.beginBatchEdit();
+            if (!done.isEmpty()) ic.commitText(done, 1);
+            ic.setComposingText(hangul.composing(), 1);
+            ic.endBatchEdit();
+            return true;
+        }
+        if (keyCode == KeyEvent.KEYCODE_DEL && hangul.isComposing() && plainOrShift(e)) {
+            hangul.backspace();
+            String comp = hangul.composing();
+            if (comp.isEmpty()) ic.commitText("", 1);
+            else ic.setComposingText(comp, 1);
+            return true;
+        }
+        if (!KeyEvent.isModifierKey(keyCode)) hwFinishComposing();   // 다른 키(스페이스·숫자·방향키 등)는 글자를 끝내고 앱으로
+        return super.onKeyDown(keyCode, e);
+    }
+
+    @Override
+    public boolean onKeyUp(int keyCode, KeyEvent e) {
+        if (!fromHardware(e)) return super.onKeyUp(keyCode, e);
+        if (keyCode == KeyEvent.KEYCODE_ALT_RIGHT) {
+            if (altRightAlone) hwToggleLanguage();
+            altRightAlone = false;
+            return true;
+        }
+        if (isLangKey(keyCode, e)) return true;
+        if (korean && plainOrShift(e) && hwJamo(keyCode, false) != 0) return true;
+        return super.onKeyUp(keyCode, e);
     }
 
     // ───────────────────────── 도구 막대 / 패널 ─────────────────────────
@@ -859,6 +1298,10 @@ public final class MoaKeyboardService extends InputMethodService
                 commitComposing();
                 requestHideSelf(0);
                 break;
+            case Icons.FLOAT:
+                showKeyboard();
+                toggleFloating();
+                break;
             default:
                 showPanel(icon);
                 break;
@@ -874,6 +1317,8 @@ public final class MoaKeyboardService extends InputMethodService
         commitComposing();
         if (icon == Icons.CLIPBOARD) captureClip();
         int h = keyboard.getHeight() > 0 ? keyboard.getHeight() : keyboard.getMeasuredHeight();
+        if (h <= 0) h = (int) (Prefs.rowHeightDp(this) * density() * 5);
+        content.setVisibility(View.VISIBLE);
         View v;
         if (icon == Icons.EMOJI) v = Panels.emoji(this, theme, h, korean ? "가" : "ABC", this);
         else if (icon == Icons.CLIPBOARD) v = Panels.clipboard(this, theme, h, this);
@@ -893,6 +1338,7 @@ public final class MoaKeyboardService extends InputMethodService
         panel = null;
         panelIcon = 0;
         keyboard.setVisibility(View.VISIBLE);
+        content.setVisibility(hwMode ? View.GONE : View.VISIBLE);
         toolbar.setActive(0);
     }
 
@@ -992,20 +1438,51 @@ public final class MoaKeyboardService extends InputMethodService
         prefs.edit().putString(Prefs.CLIPS, new JSONArray(clips).toString()).apply();
     }
 
+    /** 고정한 글이 먼저, 그다음 최근 복사한 글 */
     @Override
     public List<String> clips() {
-        return clips;
+        ArrayList<String> out = new ArrayList<>(pinned);
+        for (String c : clips) if (!pinned.contains(c)) out.add(c);
+        return out;
     }
 
     @Override
     public void removeClip(String s) {
         clips.remove(s);
+        pinned.remove(s);
         saveClips();
+        savePinned();
     }
 
+    /** 모두 지우기: 고정한 글은 남긴다 */
     @Override
     public void clearClips() {
         clips.clear();
         saveClips();
+    }
+
+    @Override
+    public boolean isPinned(String s) {
+        return pinned.contains(s);
+    }
+
+    @Override
+    public void togglePin(String s) {
+        if (!pinned.remove(s)) pinned.add(0, s);
+        savePinned();
+    }
+
+    private void loadPinned() {
+        pinned.clear();
+        try {
+            JSONArray a = new JSONArray(prefs.getString(Prefs.CLIPS_PINNED, "[]"));
+            for (int i = 0; i < a.length(); i++) pinned.add(a.getString(i));
+        } catch (Exception ignored) {
+            // 저장 값이 깨졌으면 비운다
+        }
+    }
+
+    private void savePinned() {
+        prefs.edit().putString(Prefs.CLIPS_PINNED, new JSONArray(pinned).toString()).apply();
     }
 }

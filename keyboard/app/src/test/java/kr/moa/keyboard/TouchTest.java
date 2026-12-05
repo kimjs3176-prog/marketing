@@ -22,6 +22,7 @@ public class TouchTest {
 
     private final List<String> typed = new ArrayList<>();
     private boolean preferAlt;
+    private final List<Integer> swipes = new ArrayList<>();
 
     private KeyboardView view() {
         KeyboardView kv = new KeyboardView(RuntimeEnvironment.getApplication());
@@ -34,6 +35,8 @@ public class TouchTest {
             public void onPressFeedback(Key k) { }
             public boolean preferAlt(Key p, Key a) { return preferAlt; }
             public void onShiftReleased() { }
+            public void onDeleteSwipe(int w) { swipes.add(w); }
+            public void onDeleteSwipeEnd() { swipes.add(-1); }
         });
         kv.measure(View.MeasureSpec.makeMeasureSpec(1280, View.MeasureSpec.EXACTLY),
                 View.MeasureSpec.makeMeasureSpec(0, View.MeasureSpec.UNSPECIFIED));
@@ -105,5 +108,43 @@ public class TouchTest {
         send(kv, MotionEvent.ACTION_DOWN, a[0], y);
         send(kv, MotionEvent.ACTION_UP, a[0], y);
         assertEquals("[a]", typed.toString());
+    }
+
+    private static float[] keyCenter(KeyboardView kv, int code) throws Exception {
+        java.lang.reflect.Field f = KeyboardView.class.getDeclaredField("rows");
+        f.setAccessible(true);
+        @SuppressWarnings("unchecked") List<List<Key>> rows = (List<List<Key>>) f.get(kv);
+        for (List<Key> r : rows) for (Key k : r) {
+            if (k.code == code) return new float[]{k.x + k.w / 2, k.y + k.h / 2, k.w, k.h};
+        }
+        throw new AssertionError(code);
+    }
+
+    @Test
+    public void deleteTapDeletesOnceOnRelease() throws Exception {
+        KeyboardView kv = view();
+        float[] d = keyCenter(kv, Key.DELETE);
+        send(kv, MotionEvent.ACTION_DOWN, d[0], d[1]);
+        assertEquals(0, typed.size());          // 누르는 순간에는 아직
+        send(kv, MotionEvent.ACTION_UP, d[0], d[1]);
+        assertEquals(1, typed.size());
+        assertTrue(swipes.isEmpty());
+    }
+
+    @Test
+    public void deleteSwipeSelectsWords() throws Exception {
+        KeyboardView kv = view();
+        float[] d = keyCenter(kv, Key.DELETE);
+        send(kv, MotionEvent.ACTION_DOWN, d[0], d[1]);
+        send(kv, MotionEvent.ACTION_MOVE, d[0] - 30, d[1]);
+        send(kv, MotionEvent.ACTION_MOVE, d[0] - 250, d[1]);
+        send(kv, MotionEvent.ACTION_MOVE, d[0] - 5, d[1]);      // 되돌아오면 0
+        send(kv, MotionEvent.ACTION_MOVE, d[0] - 40, d[1]);
+        send(kv, MotionEvent.ACTION_UP, d[0] - 40, d[1]);
+        assertEquals(0, typed.size());          // 한 글자 지우기는 일어나지 않음
+        assertEquals(1, (int) swipes.get(0));
+        assertTrue(swipes.get(1) > 1);
+        assertTrue(swipes.contains(0));
+        assertEquals(-1, (int) swipes.get(swipes.size() - 1));
     }
 }

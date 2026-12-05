@@ -298,6 +298,43 @@ public final class Layouts {
         return r;
     }
 
+    /** 숫자 패드의 종류 */
+    public static final int PAD_NUMBER = 0;
+    public static final int PAD_PHONE = 1;
+    public static final int PAD_DATETIME = 2;
+
+    /** 숫자 칸(전화번호·숫자·날짜)용 큰 숫자 패드 */
+    public static List<List<Key>> numpad(int kind) {
+        String[] side = kind == PAD_PHONE ? new String[]{"+", "-", "("}
+                : kind == PAD_DATETIME ? new String[]{"-", "/", ":"}
+                : new String[]{"+", "-", ","};
+        List<List<Key>> rows = new ArrayList<>();
+        String[] digits = {"123", "456", "789"};
+        int[] right = {Key.DELETE, Key.ENTER, Key.SPACE};
+        for (int r = 0; r < 3; r++) {
+            List<Key> row = new ArrayList<>();
+            row.add(new Key(Key.TEXT, side[r], side[r], null, 2f, true));
+            for (char d : digits[r].toCharArray()) {
+                String n = String.valueOf(d);
+                row.add(new Key(Key.TEXT, n, n, null, 2.5f, false));
+            }
+            if (right[r] == Key.SPACE) row.add(new Key(Key.SPACE, null, " ", null, 2f, true));
+            else row.add(Key.fn(right[r], null, 2f));
+            rows.add(row);
+        }
+        List<Key> r4 = new ArrayList<>();
+        r4.add(Key.fn(Key.SYMBOL, "!#1", 2f));
+        String a = kind == PAD_PHONE ? "*" : ".";
+        String b = kind == PAD_PHONE ? "#" : kind == PAD_DATETIME ? "," : "=";
+        r4.add(new Key(Key.TEXT, a, a, null, 2.5f, false));
+        r4.add(new Key(Key.TEXT, "0", "0", null, 2.5f, false));
+        r4.add(new Key(Key.TEXT, b, b, null, 2.5f, false));
+        r4.add(Key.fn(Key.LEFT, null, 1f));
+        r4.add(Key.fn(Key.RIGHT, null, 1f));
+        rows.add(r4);
+        return rows;
+    }
+
     private static String caseOf(String s, boolean upper) {
         return upper ? s.toUpperCase(java.util.Locale.ROOT) : s;
     }

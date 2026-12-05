@@ -32,6 +32,14 @@ public final class Prefs {
     public static final String AUTOCORRECT = "autocorrect";       // 오타 자동 수정
     public static final String USER_WORDS = "user_words";         // 익힌 단어 {단어: 횟수}
     public static final String USER_WORDS_RESET = "user_words_reset";
+    public static final String SHORTCUTS = "shortcuts";           // 상용구 {줄임말: 펼칠 글}
+    public static final String NUMPAD = "numpad";                 // 숫자 칸에서 숫자 패드
+    public static final String DELETE_SWIPE = "delete_swipe";     // ⌫ 밀어서 단어 지우기
+    public static final String CLIPS_PINNED = "clips_pinned";     // 고정한 클립보드 글
+    public static final String FLOATING = "floating";             // 떠 있는 작은 자판
+    public static final String FLOAT_X = "float_x";               // 떠 있는 자판 위치(0~1)
+    public static final String FLOAT_Y = "float_y";
+    public static final String HW_BAR = "hw_bar";                 // 외장 키보드: 화면 자판 대신 막대만
 
     private Prefs() {
     }

@@ -23,6 +23,8 @@ public final class Icons {
     public static final int KEYBOARD = 14;
     public static final int UP = 15;
     public static final int DOWN = 16;
+    public static final int FLOAT = 17;
+    public static final int PIN = 18;
 
     private static final Path path = new Path();
     private static final RectF rect = new RectF();
@@ -199,6 +201,29 @@ public final class Icons {
                     c.drawCircle(x, cy + h * 0.05f, d, f);
                 }
                 c.drawLine(cx - h * 0.4f, cy + h * 0.32f, cx + h * 0.4f, cy + h * 0.32f, p);
+                break;
+            }
+            case FLOAT: {   // 바닥에서 떠 있는 작은 자판
+                rect.set(cx - h * 0.75f, cy - h * 0.75f, cx + h * 0.75f, cy + h * 0.2f);
+                c.drawRoundRect(rect, h * 0.15f, h * 0.15f, p);
+                Paint f = new Paint(p);
+                f.setStyle(Paint.Style.FILL);
+                float d = h * 0.08f;
+                for (int i = 0; i < 3; i++) c.drawCircle(cx - h * 0.4f + i * h * 0.4f, cy - h * 0.38f, d, f);
+                c.drawLine(cx - h * 0.3f, cy - h * 0.12f, cx + h * 0.3f, cy - h * 0.12f, p);
+                c.drawLine(cx - h * 0.9f, cy + h * 0.75f, cx + h * 0.9f, cy + h * 0.75f, p);
+                break;
+            }
+            case PIN: {
+                path.moveTo(cx - h * 0.45f, cy - h * 0.8f);
+                path.lineTo(cx + h * 0.45f, cy - h * 0.8f);
+                path.lineTo(cx + h * 0.3f, cy - h * 0.1f);
+                path.lineTo(cx + h * 0.65f, cy + h * 0.2f);
+                path.lineTo(cx - h * 0.65f, cy + h * 0.2f);
+                path.lineTo(cx - h * 0.3f, cy - h * 0.1f);
+                path.close();
+                c.drawPath(path, p);
+                c.drawLine(cx, cy + h * 0.2f, cx, cy + h * 0.9f, p);
                 break;
             }
             default:

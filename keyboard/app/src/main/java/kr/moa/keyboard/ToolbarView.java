@@ -20,7 +20,7 @@ public final class ToolbarView extends View {
     }
 
     private static final int[] LEFT = {Icons.EMOJI, Icons.CLIPBOARD, Icons.EDIT};
-    private static final int[] RIGHT = {Icons.SETTINGS, Icons.HIDE};
+    private static final int[] RIGHT = {Icons.FLOAT, Icons.SETTINGS, Icons.HIDE};
 
     private final float dp;
     private final Paint fill = new Paint(Paint.ANTI_ALIAS_FLAG);
@@ -35,6 +35,19 @@ public final class ToolbarView extends View {
     private boolean chipPressed;
     private final android.graphics.RectF chipRect = new android.graphics.RectF();
     private final Paint text = new Paint(Paint.ANTI_ALIAS_FLAG);
+    private String status;         // 외장 키보드: 지금 언어 안내 (null 이면 숨김)
+    private boolean floatOn;       // 떠 있는 자판 켜짐 (아이콘 강조)
+
+    /** 외장 키보드를 쓸 때 가운데에 보여 줄 안내 */
+    public void setStatus(String s) {
+        status = s;
+        invalidate();
+    }
+
+    public void setFloating(boolean on) {
+        floatOn = on;
+        invalidate();
+    }
 
     public ToolbarView(Context context) {
         super(context);
@@ -109,7 +122,18 @@ public final class ToolbarView extends View {
             float right = getWidth() - pad - (RIGHT.length - 1 - i) * s;
             drawSlot(c, RIGHT[i], right - s / 2f, cy, size);
         }
-        drawClipChip(c, pad + LEFT.length * s + 8 * dp, getWidth() - pad - RIGHT.length * s - 8 * dp, cy);
+        float l = pad + LEFT.length * s + 8 * dp, r = getWidth() - pad - RIGHT.length * s - 8 * dp;
+        drawClipChip(c, l, r, cy);
+        if (chipRect.isEmpty() && status != null && active == 0) {
+            text.setTypeface(android.graphics.Typeface.DEFAULT_BOLD);
+            text.setTextSize(15 * dp);
+            text.setTextAlign(Paint.Align.CENTER);
+            text.setColor(theme.subText);
+            String shown = android.text.TextUtils.ellipsize(status, new android.text.TextPaint(text), r - l,
+                    android.text.TextUtils.TruncateAt.END).toString();
+            Paint.FontMetrics fm = text.getFontMetrics();
+            c.drawText(shown, (l + r) / 2f, cy - (fm.ascent + fm.descent) / 2f, text);
+        }
     }
 
     private void drawClipChip(Canvas c, float left, float right, float cy) {
@@ -147,7 +171,7 @@ public final class ToolbarView extends View {
                 fill.setColor(theme.subText & 0x55FFFFFF);
                 c.drawRect(i * w - dp / 2, h * 0.28f, i * w + dp / 2, h * 0.72f, fill);
             }
-            String s = words[i];
+            String s = words[i].replace('\n', ' ');
             if (s.isEmpty()) continue;
             boolean mid = i == 1;
             text.setTypeface(mid ? android.graphics.Typeface.DEFAULT_BOLD : android.graphics.Typeface.DEFAULT);
@@ -161,7 +185,7 @@ public final class ToolbarView extends View {
     }
 
     private void drawSlot(Canvas c, int icon, float cx, float cy, float size) {
-        boolean on = icon == active;
+        boolean on = icon == active || (icon == Icons.FLOAT && floatOn);
         if (on || icon == pressed) {
             fill.setColor(on ? (theme.accent & 0x00FFFFFF) | 0x33000000 : theme.keyPressed);
             float r = 18 * dp;
@@ -169,7 +193,7 @@ public final class ToolbarView extends View {
         }
         int color = on ? theme.accent : theme.subText;
         // 패널이 열려 있으면 그 자리 아이콘을 '키보드로 돌아가기'로 바꾼다
-        Icons.draw(c, on ? Icons.KEYBOARD : icon, cx, cy, size, color);
+        Icons.draw(c, on && icon != Icons.FLOAT ? Icons.KEYBOARD : icon, cx, cy, size, color);
     }
 
     @Override

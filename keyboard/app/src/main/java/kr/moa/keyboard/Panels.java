@@ -46,6 +46,11 @@ public final class Panels {
         void removeClip(String s);
 
         void clearClips();
+
+        boolean isPinned(String s);
+
+        /** 📌 고정 ↔ 풀기 */
+        void togglePin(String s);
     }
 
     static final String[] EMOJI_TABS = {"🕘", "😀", "👋", "❤️", "🐶", "🍎", "⚽", "🚗", "💡", "🔣"};
@@ -273,7 +278,7 @@ public final class Panels {
         head.setOrientation(LinearLayout.HORIZONTAL);
         head.setGravity(Gravity.CENTER_VERTICAL);
         TextView title = new TextView(c);
-        title.setText("클립보드  ·  누르면 붙여넣기, 길게 누르면 삭제");
+        title.setText("클립보드  ·  누르면 붙여넣기, 📌 고정, 길게 누르면 삭제");
         title.setTextColor(t.subText);
         title.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13);
         head.addView(title, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
@@ -314,16 +319,29 @@ public final class Panels {
 
             @Override
             public View getView(int i, View convert, ViewGroup parent) {
-                TextView v = convert instanceof TextView ? (TextView) convert : new TextView(c);
-                v.setText(host.clips().get(i));
+                String clip = host.clips().get(i);
+                boolean pinned = host.isPinned(clip);
+                android.widget.FrameLayout cell = new android.widget.FrameLayout(c);
+                cell.setBackground(keyBg(c, t.key, t.keyPressed));
+                cell.setLayoutParams(new GridView.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, px(c, 76)));
+                TextView v = new TextView(c);
+                v.setText(clip);
                 v.setTextColor(t.text);
                 v.setTextSize(TypedValue.COMPLEX_UNIT_SP, 15);
                 v.setMaxLines(3);
                 v.setEllipsize(TextUtils.TruncateAt.END);
-                v.setPadding(px(c, 12), px(c, 10), px(c, 12), px(c, 10));
-                v.setBackground(keyBg(c, t.key, t.keyPressed));
-                v.setLayoutParams(new GridView.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, px(c, 76)));
-                return v;
+                v.setPadding(px(c, 12), px(c, 10), px(c, 40), px(c, 10));
+                cell.addView(v, new android.widget.FrameLayout.LayoutParams(
+                        ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+                PinView pin = new PinView(c, pinned ? t.accent : t.subText & 0x88FFFFFF, pinned);
+                pin.setOnClickListener(x -> {
+                    host.togglePin(clip);
+                    notifyDataSetChanged();
+                });
+                android.widget.FrameLayout.LayoutParams plp = new android.widget.FrameLayout.LayoutParams(
+                        px(c, 40), px(c, 40), Gravity.TOP | Gravity.END);
+                cell.addView(pin, plp);
+                return cell;
             }
         };
         grid.setAdapter(adapter);
@@ -425,6 +443,31 @@ public final class Panels {
         acts.addView(b3, rowLp());
         root.addView(acts, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 1.6f));
         return root;
+    }
+
+    /** 클립보드 칸 오른쪽 위의 📌 단추 */
+    private static final class PinView extends View {
+        final int color;
+        final boolean filled;
+
+        PinView(Context c, int color, boolean filled) {
+            super(c);
+            this.color = color;
+            this.filled = filled;
+            setClickable(true);
+            setContentDescription(filled ? "고정 풀기" : "고정");
+        }
+
+        @Override
+        protected void onDraw(android.graphics.Canvas cv) {
+            float s = getWidth() * 0.45f;
+            Icons.draw(cv, Icons.PIN, getWidth() / 2f, getHeight() / 2f, s, color);
+            if (filled) {
+                android.graphics.Paint p = new android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG);
+                p.setColor(color);
+                cv.drawCircle(getWidth() / 2f, getHeight() / 2f - s * 0.15f, s * 0.22f, p);
+            }
+        }
     }
 
     private static LinearLayout row(Context c) {

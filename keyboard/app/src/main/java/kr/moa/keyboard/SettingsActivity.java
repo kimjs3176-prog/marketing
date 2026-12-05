@@ -92,11 +92,23 @@ public final class SettingsActivity extends Activity {
         toggle(body, "영문 자판에 한글 표시", "영문 키 오른쪽 아래에 같은 자리 한글 자모를 작게 보여 줍니다",
                 Prefs.KO_ON_EN, true);
 
+        section(body, "상용구");
+        note(body, "줄임말을 치면 추천 줄에 등록한 글이 뜹니다. 눌러서 넣으세요. (예: ㅇㄴ → 안녕하세요, @@ → 이메일 주소)");
+        shortcutEditor(body);
+
         section(body, "타자 편하게");
         toggle(body, "분리형 자판 (엄지 타자용)", "태블릿을 두 손으로 들고 엄지로 칠 때 자판을 좌우로 가릅니다(천지인 제외)",
                 Prefs.SPLIT, false);
         toggle(body, "내 타자 습관 익히기", "키를 평소 조금 아래·옆으로 누르는 버릇을 익혀 맞춰 줍니다",
                 Prefs.TOUCH_LEARN, true);
+        toggle(body, "⌫ 밀어서 단어 지우기", "⌫ 를 누른 채 왼쪽으로 밀면 단어 단위로 선택되고, 손을 떼면 지워집니다",
+                Prefs.DELETE_SWIPE, true);
+        toggle(body, "숫자 칸에서 숫자 패드", "전화번호·숫자 입력 칸에서는 큰 숫자 키를 보여 줍니다",
+                Prefs.NUMPAD, true);
+        toggle(body, "떠 있는 작은 자판", "자판을 작게 띄워 화면 어디로든 옮깁니다(손잡이를 끌기). 도구 막대 아이콘으로도 켜고 끕니다",
+                Prefs.FLOATING, false);
+        toggle(body, "외장 키보드 연결 시 막대만 표시", "블루투스 키보드를 쓰면 화면 자판을 접고 언어 표시 막대만 둡니다. 한/영 키·오른쪽 Alt·Shift+Space 로 언어 전환",
+                Prefs.HW_BAR, true);
         radioInt(body, "길게 누르기 (기호 입력) 시간", Prefs.LONG_PRESS,
                 new int[]{300, 450, 600}, new String[]{"짧게", "보통", "길게"}, 450);
         note(body, "천천히 누를 때 글자 대신 기호가 들어가면 '길게'로 바꿔 보세요.");
@@ -125,7 +137,7 @@ public final class SettingsActivity extends Activity {
                 + "• ⇧ 를 한 번 누르면 한 글자만, 두 번 누르면 계속 쌍자음·대문자로 입력됩니다.\n"
                 + "• 글을 쓰는 중에는 위쪽 줄에 추천 단어가 나옵니다. 가운데가 가장 알맞은 단어이고, 파란색이면 스페이스를 누를 때 그 단어로 고쳐집니다.\n"
                 + "• 자주 쓰는 말은 키보드가 익혀서 점점 잘 추천합니다(기기 안에만 저장).\n"
-                + "• 위쪽 도구 막대: 이모지, 클립보드(복사한 글 모음), 텍스트 편집(커서·선택·복사·붙여넣기), 설정, 키보드 숨기기.");
+                + "• 위쪽 도구 막대: 이모지, 클립보드(복사한 글 모음, 📌 로 고정), 텍스트 편집(커서·선택·복사·붙여넣기), 떠 있는 자판, 설정, 키보드 숨기기.");
 
         section(body, "사전 출처");
         note(body, "단어 사전: wordfreq 3.1.1 (Robyn Speer) 영어·한국어 빈도 목록, CC BY-SA 4.0");
@@ -155,6 +167,83 @@ public final class SettingsActivity extends Activity {
         boolean selected = def != null && def.startsWith(getPackageName() + "/");
         step1Status.setText(enabled ? "✅ 켜져 있습니다" : "⬜ 아직 켜지지 않았습니다");
         step2Status.setText(selected ? "✅ 지금 모아 키보드를 쓰고 있습니다" : "⬜ 다른 키보드가 선택되어 있습니다");
+    }
+
+    // ───────────────────────── 상용구 편집 ─────────────────────────
+
+    private void shortcutEditor(LinearLayout parent) {
+        LinearLayout list = new LinearLayout(this);
+        list.setOrientation(LinearLayout.VERTICAL);
+        parent.addView(list, lp(4));
+
+        LinearLayout addRow = new LinearLayout(this);
+        addRow.setOrientation(LinearLayout.HORIZONTAL);
+        EditText key = new EditText(this);
+        key.setHint("줄임말");
+        key.setSingleLine(true);
+        EditText text = new EditText(this);
+        text.setHint("펼칠 글");
+        Button add = new Button(this);
+        add.setText("추가");
+        addRow.addView(key, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        addRow.addView(text, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 2.2f));
+        addRow.addView(add, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT));
+        parent.addView(addRow, lp(4));
+
+        Runnable[] redraw = new Runnable[1];
+        redraw[0] = () -> {
+            list.removeAllViews();
+            Shortcuts sc = Shortcuts.parse(prefs.getString(Prefs.SHORTCUTS, "{}"));
+            if (sc.isEmpty()) {
+                TextView none = new TextView(this);
+                none.setText("등록한 상용구가 없습니다.");
+                none.setTextSize(TypedValue.COMPLEX_UNIT_SP, 15);
+                none.setAlpha(0.6f);
+                list.addView(none, lp(2));
+            }
+            for (java.util.Map.Entry<String, String> e : sc.all().entrySet()) {
+                LinearLayout row = new LinearLayout(this);
+                row.setOrientation(LinearLayout.HORIZONTAL);
+                row.setGravity(android.view.Gravity.CENTER_VERTICAL);
+                TextView t = new TextView(this);
+                t.setText(e.getKey() + "  →  " + e.getValue());
+                t.setTextSize(TypedValue.COMPLEX_UNIT_SP, 16);
+                t.setMaxLines(2);
+                t.setEllipsize(android.text.TextUtils.TruncateAt.END);
+                Button del = new Button(this);
+                del.setText("삭제");
+                final String k = e.getKey();
+                del.setOnClickListener(v -> {
+                    Shortcuts cur = Shortcuts.parse(prefs.getString(Prefs.SHORTCUTS, "{}"));
+                    cur.remove(k);
+                    prefs.edit().putString(Prefs.SHORTCUTS, cur.toJson()).apply();
+                    redraw[0].run();
+                });
+                row.addView(t, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+                row.addView(del);
+                list.addView(row, lp(2));
+            }
+        };
+        add.setOnClickListener(v -> {
+            String k = key.getText().toString().trim();
+            String val = text.getText().toString();
+            if (k.isEmpty() || val.trim().isEmpty()) {
+                android.widget.Toast.makeText(this, "줄임말과 펼칠 글을 모두 적어 주세요", android.widget.Toast.LENGTH_SHORT).show();
+                return;
+            }
+            if (k.contains(" ")) {
+                android.widget.Toast.makeText(this, "줄임말에는 띄어쓰기를 넣을 수 없습니다", android.widget.Toast.LENGTH_SHORT).show();
+                return;
+            }
+            Shortcuts cur = Shortcuts.parse(prefs.getString(Prefs.SHORTCUTS, "{}"));
+            cur.put(k, val);
+            prefs.edit().putString(Prefs.SHORTCUTS, cur.toJson()).apply();
+            key.setText("");
+            text.setText("");
+            redraw[0].run();
+        });
+        redraw[0].run();
     }
 
     // ───────────────────────── 화면 조각 ─────────────────────────
