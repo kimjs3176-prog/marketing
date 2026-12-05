@@ -46,6 +46,8 @@ public final class Dictionary {
     private final List<Entry> en = new ArrayList<>();
     private final List<Entry> ko = new ArrayList<>();
     private int userWords;
+    private String[] enSorted, koSorted;   // 앞부분 찾기용 (정렬된 키열)
+    private boolean sortedDirty = true;
 
     // ───────────────────────── 불러오기 / 학습 ─────────────────────────
 
@@ -65,6 +67,7 @@ public final class Dictionary {
             Entry e = entry(line, korean, true);
             if (e == null) continue;
             if (e.rank == UNRANKED) e.rank = rank++;
+            sortedDirty = true;
             if (phrase) e.phrase = true;
         }
     }
@@ -88,7 +91,9 @@ public final class Dictionary {
             if (e == null) return;
         }
         if (e.learned == 0 && e.rank == UNRANKED) userWords++;
+        boolean was = e.usable();
         e.learned += amount;
+        if (!was && e.usable()) sortedDirty = true;
     }
 
     /** 학습 기록을 그대로 넣는다(저장해 둔 것 불러오기) */
@@ -102,6 +107,7 @@ public final class Dictionary {
         }
         if (e.learned == 0 && e.rank == UNRANKED) userWords++;
         e.learned = count;
+        sortedDirty = true;
     }
 
     public synchronized Map<String, Integer> learnedWords() {
@@ -111,7 +117,33 @@ public final class Dictionary {
         return out;
     }
 
+    /** 이 키열로 시작하는 흔한 단어(또는 익힌 말)가 있는가 */
+    public synchronized boolean hasPrefix(String keys, boolean korean) {
+        if (keys.isEmpty()) return true;
+        if (sortedDirty) {
+            enSorted = sortedKeys(en);
+            koSorted = sortedKeys(ko);
+            sortedDirty = false;
+        }
+        String[] arr = korean ? koSorted : enSorted;
+        int i = java.util.Arrays.binarySearch(arr, keys);
+        if (i >= 0) return true;
+        i = -i - 1;
+        return i < arr.length && arr[i].startsWith(keys);
+    }
+
+    private static String[] sortedKeys(List<Entry> list) {
+        List<String> out = new ArrayList<>();
+        for (Entry e : list) {
+            if (e.rank < 30000 || e.learned >= KNOWN_COUNT) out.add(e.keys);
+        }
+        String[] a = out.toArray(new String[0]);
+        java.util.Arrays.sort(a);
+        return a;
+    }
+
     public synchronized void clearLearned() {
+        sortedDirty = true;
         clear(en, enMap);
         clear(ko, koMap);
         userWords = 0;

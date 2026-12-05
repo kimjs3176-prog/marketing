@@ -208,6 +208,41 @@ public final class Layouts {
         return new Key(Key.CJI, label, key, null, 2.5f, false);
     }
 
+    /** 분리형(엄지 타자용): 각 줄 가운데에 빈칸을 넣어 자판을 좌우로 가른다 */
+    public static List<List<Key>> split(List<List<Key>> rows) {
+        final float gap = 2f;
+        List<List<Key>> out = new ArrayList<>();
+        for (List<Key> row : rows) {
+            List<Key> r = new ArrayList<>(row);
+            int spaceAt = -1;
+            for (int i = 0; i < r.size(); i++) if (r.get(i).code == Key.SPACE) spaceAt = i;
+            if (spaceAt >= 0) {
+                // 스페이스를 반으로 나눠 양쪽 엄지가 모두 닿게
+                Key sp = r.get(spaceAt);
+                float half = sp.width / 2f;
+                r.set(spaceAt, new Key(Key.SPACE, null, " ", null, half, false));
+                r.add(spaceAt + 1, new Key(Key.GAP, null, null, null, gap, false));
+                r.add(spaceAt + 2, new Key(Key.SPACE, null, " ", null, half, false));
+            } else {
+                float total = 0;
+                for (Key k : r) total += k.width;
+                float target = total / 2f - 0.25f, cum = 0, bestD = Float.MAX_VALUE;
+                int at = r.size() / 2;
+                for (int i = 0; i < r.size() - 1; i++) {
+                    cum += r.get(i).width;
+                    float d = Math.abs(cum - target);
+                    if (d < bestD - 0.001f) {
+                        bestD = d;
+                        at = i + 1;
+                    }
+                }
+                r.add(at, new Key(Key.GAP, null, null, null, gap, false));
+            }
+            out.add(r);
+        }
+        return out;
+    }
+
     private static List<Key> numberRow() {
         List<Key> r = new ArrayList<>();
         for (int i = 1; i <= 10; i++) {

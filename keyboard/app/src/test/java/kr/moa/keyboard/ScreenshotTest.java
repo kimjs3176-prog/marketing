@@ -28,6 +28,7 @@ public class ScreenshotTest {
     }
 
     private java.util.function.Consumer<ToolbarView> toolbarSetup = t -> { };
+    private boolean splitShot;
 
     private void shot(String name, KbTheme theme, boolean korean, String ko, boolean shifted, boolean symbols,
                       int shiftState, String enter) throws Exception {
@@ -39,7 +40,9 @@ public class ScreenshotTest {
         KeyboardView kv = new KeyboardView(c);
         kv.setTheme(theme);
         kv.setRowHeight(52);
-        kv.setRows(Layouts.build(korean, ko, shifted, symbols, 0, true, Layouts.FIELD_NORMAL));
+        java.util.List<java.util.List<Key>> rows = Layouts.build(korean, ko, shifted, symbols, 0, true,
+                Layouts.FIELD_NORMAL);
+        kv.setRows(splitShot ? Layouts.split(rows) : rows);
         kv.setShiftState(shiftState);
         kv.setSpaceLabel(symbols ? "" : korean ? "한국어" : "English");
         kv.setEnter(enter, Icons.ENTER);
@@ -76,6 +79,9 @@ public class ScreenshotTest {
         toolbarSetup = t -> t.setClipChip("서울특별시 서초구 강남대로 123, 4층 회의실");
         shot("clipchip-dark", KbTheme.DARK, true, false, false, 0, null);
         toolbarSetup = t -> { };
+        splitShot = true;
+        shot("split-light", KbTheme.LIGHT, true, false, false, 0, null);
+        splitShot = false;
         shot("danmoeum-light", KbTheme.LIGHT, true, Layouts.KO_DANMOEUM, false, false, 0, null);
         shot("cheonjiin-light", KbTheme.LIGHT, true, Layouts.KO_CHEONJIIN, false, false, 0, null);
         shot("cheonjiin-dark", KbTheme.DARK, true, Layouts.KO_CHEONJIIN, false, false, 0, "검색");

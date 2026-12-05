@@ -77,6 +77,7 @@ public final class MoaKeyboardService extends InputMethodService
     private int extraBottomDp;                         // 설정: 아래 여백 더하기
     private boolean numberRow = true;
     private boolean koOnEnglish = true;
+    private boolean split;
     private int field = Layouts.FIELD_NORMAL;
     private String layoutKey = "";
 
@@ -235,6 +236,7 @@ public final class MoaKeyboardService extends InputMethodService
     public void onFinishInputView(boolean finishingInput) {
         commitComposing();
         saveLearned();
+        saveTouchBias();
         if (toolbar != null) toolbar.setSuggestions(null, false);
         super.onFinishInputView(finishingInput);
     }
@@ -267,6 +269,12 @@ public final class MoaKeyboardService extends InputMethodService
         extraBottomDp = prefs.getInt(Prefs.EXTRA_BOTTOM, 0);
         applyBottomPadding();
         koOnEnglish = prefs.getBoolean(Prefs.KO_ON_EN, true);
+        split = prefs.getBoolean(Prefs.SPLIT, false);
+        if (keyboard != null) {
+            keyboard.setLongPressMs(prefs.getInt(Prefs.LONG_PRESS, 450));
+            keyboard.setTouchBias(prefs.getFloat(Prefs.TOUCH_BX, 0f), prefs.getFloat(Prefs.TOUCH_BY, 0f),
+                    prefs.getBoolean(Prefs.TOUCH_LEARN, true));
+        }
         vibrate = prefs.getBoolean(Prefs.VIBRATE, true);
         sound = prefs.getBoolean(Prefs.SOUND, false);
         autoCap = prefs.getBoolean(Prefs.AUTO_CAP, true);
@@ -331,11 +339,13 @@ public final class MoaKeyboardService extends InputMethodService
 
     private void refresh(boolean force) {
         if (keyboard == null) return;
-        String key = korean + "|" + koLayout + "|" + (shift > 0) + "|" + symbols + "|" + symPage + "|" + numberRow + "|" + field + "|" + koOnEnglish;
+        String key = korean + "|" + koLayout + "|" + (shift > 0) + "|" + symbols + "|" + symPage + "|" + numberRow + "|" + field + "|" + koOnEnglish + "|" + split;
         if (force || !key.equals(layoutKey)) {
             layoutKey = key;
-            keyboard.setRows(Layouts.build(korean, koLayout, shift > 0, symbols, symPage, numberRow, field,
-                    koOnEnglish));
+            java.util.List<java.util.List<Key>> rows = Layouts.build(korean, koLayout, shift > 0, symbols,
+                    symPage, numberRow, field, koOnEnglish);
+            boolean cji = korean && !symbols && Layouts.KO_CHEONJIIN.equals(koLayout);
+            keyboard.setRows(split && !cji ? Layouts.split(rows) : rows);
         }
         keyboard.setShiftState(shift);
         keyboard.setSpaceLabel(symbols ? "" : (korean ? "한국어" : "English"));
@@ -645,6 +655,30 @@ public final class MoaKeyboardService extends InputMethodService
                     : AudioManager.FX_KEYPRESS_STANDARD;
             audio.playSoundEffect(fx, -1);
         }
+    }
+
+    // ───────────────────────── 손버릇 보정 · 경계 판단 ─────────────────────────
+
+    private void saveTouchBias() {
+        if (keyboard == null || keyboard.takeBiasSamples() == 0) return;
+        prefs.edit().putFloat(Prefs.TOUCH_BX, keyboard.getBiasX())
+                .putFloat(Prefs.TOUCH_BY, keyboard.getBiasY()).apply();
+    }
+
+    /** 두 키 경계를 눌렀을 때: 지금 쓰는 단어에 이어 붙여 말이 되는 쪽을 고른다 */
+    @Override
+    public boolean preferAlt(Key primary, Key alt) {
+        if (!dictReady || !fieldSuggest || symbols) return false;
+        if (korean && !Layouts.KO_QWERTY.equals(koLayout)) return false;   // 단모음은 같은 키 두 번 규칙이 있어 제외
+        InputConnection ic = getCurrentInputConnection();
+        if (ic == null) return false;
+        String w = currentWord(ic);
+        if (w == null || w.isEmpty() || Dictionary.isKoreanWord(w) != korean) return false;
+        String keys = Dictionary.keysOf(w, korean);
+        if (keys.isEmpty()) return false;
+        String pk = keys + Dictionary.keysOf(primary.text, korean);
+        String ak = keys + Dictionary.keysOf(alt.text, korean);
+        return !dict.hasPrefix(pk, korean) && dict.hasPrefix(ak, korean);
     }
 
     // ───────────────────────── 단어 추천 · 자동 수정 ─────────────────────────

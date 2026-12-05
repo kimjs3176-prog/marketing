@@ -29,9 +29,17 @@ public final class KeyboardView extends View {
 
         /** 손가락이 닿는 순간(소리·진동) */
         void onPressFeedback(Key key);
+
+        /** 두 키 경계를 눌렀을 때: 단어가 되는 쪽이 alt 면 true */
+        boolean preferAlt(Key primary, Key alt);
     }
 
-    private static final long LONG_PRESS_MS = 350;
+    private long longPressMs = 450;
+    // 손버릇 보정: 평소 키 가운데에서 얼마나 벗어나 누르는지(키 폭·높이 단위)
+    private float biasX, biasY;
+    private boolean learnBias = true;
+    private int biasSamples;
+    private float unitW = 1;   // 자판 1칸 폭(px)
     private static final long REPEAT_START_MS = 400;
     private static final long REPEAT_MS = 50;
 
@@ -59,6 +67,7 @@ public final class KeyboardView extends View {
         boolean swiping;     // 스페이스바 커서 이동 중
         float downX, lastX;
         Runnable pending;
+        Key alt;             // 경계를 눌렀을 때 다른 후보
     }
 
     private final SparseArray<Pointer> pointers = new SparseArray<>();
@@ -69,6 +78,39 @@ public final class KeyboardView extends View {
         text.setTextAlign(Paint.Align.CENTER);
         rowHeight = 56 * dp;
         setPadding((int) (4 * dp), (int) (4 * dp), (int) (4 * dp), (int) (6 * dp));
+    }
+
+    public void setLongPressMs(long ms) {
+        longPressMs = ms;
+    }
+
+    /** 저장해 둔 손버릇 보정값을 넣는다 */
+    public void setTouchBias(float bx, float by, boolean learn) {
+        biasX = clampBias(bx);
+        biasY = clampBias(by);
+        learnBias = learn;
+        if (!learn) {
+            biasX = 0;
+            biasY = 0;
+        }
+    }
+
+    public float getBiasX() {
+        return biasX;
+    }
+
+    public float getBiasY() {
+        return biasY;
+    }
+
+    public int takeBiasSamples() {
+        int n = biasSamples;
+        biasSamples = 0;
+        return n;
+    }
+
+    private static float clampBias(float v) {
+        return Math.max(-0.3f, Math.min(0.3f, v));
     }
 
     public void setListener(Listener l) {
@@ -135,7 +177,14 @@ public final class KeyboardView extends View {
         if (width == laidOutWidth) return;
         laidOutWidth = width;
         float avail = width - getPaddingLeft() - getPaddingRight();
-        float unit = avail / Layouts.UNITS;
+        float units = 0;
+        for (List<Key> row : rows) {
+            float sum = 0;
+            for (Key k : row) sum += k.width;
+            units = Math.max(units, sum);
+        }
+        float unit = avail / (units > 0 ? units : Layouts.UNITS);
+        unitW = unit;
         float y = getPaddingTop();
         for (List<Key> row : rows) {
             float x = getPaddingLeft();
@@ -321,22 +370,47 @@ public final class KeyboardView extends View {
         return true;
     }
 
-    private void down(int id, float x, float y) {
+    /** 글자 키(한 글자)인가 — 보정·경계 판단은 글자 키에만 */
+    private static boolean isLetterKey(Key k) {
+        return k != null && k.code == Key.TEXT && k.label != null && k.label.length() == 1
+                && Character.isLetter(k.label.charAt(0));
+    }
+
+    private void down(int id, float rawX, float rawY) {
+        Key first = keyAt(rawX, rawY);
+        if (first == null) return;
+        // 손버릇만큼 옮긴 자리로 키를 고른다. 옮긴 자리가 글자 키일 때만 따른다
+        float x = rawX - biasX * unitW, y = rawY - biasY * rowHeight;
         Key k = keyAt(x, y);
-        if (k == null) return;
+        if (!isLetterKey(k)) {
+            k = first;
+            x = rawX;
+            y = rawY;
+        }
         // 빠르게 칠 때: 아직 떼지 않은 다른 키는 먼저 입력해 순서를 지킨다
         for (int i = 0; i < pointers.size(); i++) {
             Pointer o = pointers.valueAt(i);
             if (!o.done && !o.longFired && !o.swiping) {
                 cancelPending(o);
                 o.done = true;
-                fire(o.key);
+                fireTap(o);
             }
         }
         Pointer p = new Pointer();
         p.key = k;
-        p.downX = p.lastX = x;
+        p.downX = p.lastX = rawX;
+        p.alt = isLetterKey(k) ? ambiguousNeighbor(k, x, y) : null;
         pointers.put(id, p);
+        if (learnBias && isLetterKey(k)) {
+            // 키 가운데에서 벗어난 정도를 조금씩 평균 낸다
+            float dx = (rawX - (k.x + k.w / 2f)) / k.w;
+            float dy = (rawY - (k.y + k.h / 2f)) / k.h;
+            if (Math.abs(dx) < 0.7f && Math.abs(dy) < 0.7f) {
+                biasX = clampBias(biasX + (dx - biasX) * 0.02f);
+                biasY = clampBias(biasY + (dy - biasY) * 0.02f);
+                biasSamples++;
+            }
+        }
         if (listener != null) listener.onPressFeedback(k);
 
         if (k.code == Key.SHIFT) {
@@ -370,13 +444,7 @@ public final class KeyboardView extends View {
             }
             return;
         }
-        Key k = keyAt(x, y);
-        if (k != null && k != p.key && !k.repeatable() && k.code != Key.SHIFT && k.code != Key.SPACE) {
-            // 손가락을 옆 키로 밀면 그 키로 바뀐다
-            cancelPending(p);
-            p.key = k;
-            scheduleLongPress(p);
-        }
+        // 글자 키는 처음 닿은 자리의 키로 정한다(누르는 동안 손가락이 조금 굴러도 바뀌지 않음)
     }
 
     private void up(int id) {
@@ -384,7 +452,40 @@ public final class KeyboardView extends View {
         if (p == null) return;
         cancelPending(p);
         pointers.remove(id);
-        if (!p.done && !p.longFired && !p.swiping) fire(p.key);
+        if (!p.done && !p.longFired && !p.swiping) fireTap(p);
+    }
+
+    /** 경계를 누른 탭이면 단어가 되는 쪽을 고른다 */
+    private void fireTap(Pointer p) {
+        if (p.alt != null && listener != null && listener.preferAlt(p.key, p.alt)) {
+            fire(p.alt);
+        } else {
+            fire(p.key);
+        }
+    }
+
+    /** (x, y) 가 k 와 이웃 글자 키의 경계 가까이면 그 이웃을 돌려준다 */
+    private Key ambiguousNeighbor(Key k, float x, float y) {
+        float dk = normDist(k, x, y);
+        Key best = null;
+        float bestD = Float.MAX_VALUE;
+        for (List<Key> row : rows) {
+            for (Key o : row) {
+                if (o == k || !isLetterKey(o)) continue;
+                float d = normDist(o, x, y);
+                if (d < bestD) {
+                    bestD = d;
+                    best = o;
+                }
+            }
+        }
+        return best != null && bestD - dk < 0.25f ? best : null;
+    }
+
+    private static float normDist(Key k, float x, float y) {
+        float dx = (x - (k.x + k.w / 2f)) / k.w;
+        float dy = (y - (k.y + k.h / 2f)) / k.h;
+        return (float) Math.sqrt(dx * dx + dy * dy);
     }
 
     private void fire(Key k) {
@@ -399,7 +500,7 @@ public final class KeyboardView extends View {
                 invalidate();
             }
         };
-        handler.postDelayed(p.pending, LONG_PRESS_MS);
+        handler.postDelayed(p.pending, longPressMs);
     }
 
     private void scheduleRepeat(Pointer p, long delay) {

@@ -72,6 +72,16 @@ public class DictionaryTest {
     }
 
     @Test
+    public void prefixForBoundaryTaps() {
+        // "th" 다음 경계 탭: e(the…)는 단어가 되고 q(thq…)는 아님
+        assertTrue(dict.hasPrefix("the", false));
+        assertTrue(!dict.hasPrefix("thq", false));
+        // 한글 "안녀" 다음 ㅇ(안녕)은 되고, "안녕하" 다음 ㅠ 는 안 됨
+        assertTrue(dict.hasPrefix(Dictionary.keysOf("안녀", true) + "ㅇ", true));
+        assertTrue(!dict.hasPrefix(Dictionary.keysOf("안녕하", true) + "ㅠ", true));
+    }
+
+    @Test
     public void learning() {
         Dictionary d = new Dictionary();
         d.learn("모아키보드", 1);

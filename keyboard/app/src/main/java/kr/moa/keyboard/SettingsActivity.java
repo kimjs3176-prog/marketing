@@ -86,6 +86,15 @@ public final class SettingsActivity extends Activity {
         toggle(body, "영문 자판에 한글 표시", "영문 키 오른쪽 아래에 같은 자리 한글 자모를 작게 보여 줍니다",
                 Prefs.KO_ON_EN, true);
 
+        section(body, "타자 편하게");
+        toggle(body, "분리형 자판 (엄지 타자용)", "태블릿을 두 손으로 들고 엄지로 칠 때 자판을 좌우로 가릅니다(천지인 제외)",
+                Prefs.SPLIT, false);
+        toggle(body, "내 타자 습관 익히기", "키를 평소 조금 아래·옆으로 누르는 버릇을 익혀 맞춰 줍니다",
+                Prefs.TOUCH_LEARN, true);
+        radioInt(body, "길게 누르기 (기호 입력) 시간", Prefs.LONG_PRESS,
+                new int[]{300, 450, 600}, new String[]{"짧게", "보통", "길게"}, 450);
+        note(body, "천천히 누를 때 글자 대신 기호가 들어가면 '길게'로 바꿔 보세요.");
+
         section(body, "오타 보완");
         toggle(body, "단어 추천 표시", "입력 중인 단어의 추천·자동 완성을 키보드 위 줄에 보여 줍니다",
                 Prefs.SUGGEST, true);
@@ -201,13 +210,17 @@ public final class SettingsActivity extends Activity {
     }
 
     private void radioInt(LinearLayout parent, String label, String key, int[] values, String[] labels) {
+        radioInt(parent, label, key, values, labels, values[0]);
+    }
+
+    private void radioInt(LinearLayout parent, String label, String key, int[] values, String[] labels, int def) {
         TextView t = new TextView(this);
         t.setText(label);
         t.setTextSize(TypedValue.COMPLEX_UNIT_SP, 16);
         parent.addView(t, lp(12));
         RadioGroup g = new RadioGroup(this);
         g.setOrientation(RadioGroup.HORIZONTAL);
-        int cur = prefs.getInt(key, values[0]);
+        int cur = prefs.getInt(key, def);
         for (int i = 0; i < values.length; i++) {
             RadioButton r = new RadioButton(this);
             r.setId(View.generateViewId());
