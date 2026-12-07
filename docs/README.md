@@ -48,6 +48,7 @@
 - 대표 도면 : `assets/patent-<번호>.jpg`
 - **기술소개영상** : `assets/video/<출원번호>.mp4`(+ 포스터 `.jpg`). 특허 데이터의 `video: 'assets/video/<출원번호>'`로 카드 상단에 표시됩니다.
   `patent-tech-video` 스킬(템플릿 S, 나레이션·자막 포함)로 만든 영상을 웹용으로 압축해 넣습니다.
+  배경음악: 신농의 기술 · 밝은 미래의 시작 · Innovative Harvest 3곡(Suno 제작)을 영상마다 하나씩, 나레이션보다 약 13dB 낮은 -27 LUFS로 깔았습니다(앞 0.6초·끝 2.5초 페이드).
   ```bash
   ffmpeg -i <원본>.mp4 -c:v libx264 -preset slow -crf 27 -pix_fmt yuv420p -c:a aac -b:a 96k -movflags +faststart docs/assets/video/<출원번호>.mp4
   ```
