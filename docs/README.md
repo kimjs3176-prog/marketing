@@ -38,6 +38,7 @@
 |---|---|---|---|
 | No.01 | `patents.html` | 천연물 × 유산균 발효 바이오소재 | 10-2839159 · 10-2185438 · 10-2024-0165540 |
 | No.02 | `patents-2.html` | 기후변화 대응 한우 사료 첨가제 | 10-3013564 · 10-3013445 |
+| No.03 | `patents-3.html` | 농축산물 가공·품질판정 자동화 (국립농업과학원) | 10-2887678 · 10-2586231 |
 
 - 글래스모피즘 테마. 화면 그리기는 공통 파일 `assets/patent-series.js`가 맡고, 각 호 페이지에는 문구와 `ISSUE`·`PATENTS` 데이터만 있습니다.
 - **과학원별 테마 컬러** (`assets/patent-theme.js`): `<html data-institute="…">`로 지정하면 그 과학원 파트너링 행사 페이지와 같은 팔레트가 적용됩니다.
@@ -47,6 +48,7 @@
 - 대표 도면 : `assets/patent-<번호>.jpg`
 - **기술소개영상** : `assets/video/<출원번호>.mp4`(+ 포스터 `.jpg`). 특허 데이터의 `video: 'assets/video/<출원번호>'`로 카드 상단에 표시됩니다.
   `patent-tech-video` 스킬(템플릿 S, 나레이션·자막 포함)로 만든 영상을 웹용으로 압축해 넣습니다.
+  배경음악: 신농의 기술 · 밝은 미래의 시작 · Innovative Harvest 3곡(Suno 제작)을 영상마다 하나씩, 나레이션보다 약 13dB 낮은 -27 LUFS로 깔았습니다(앞 0.6초·끝 2.5초 페이드).
   ```bash
   ffmpeg -i <원본>.mp4 -c:v libx264 -preset slow -crf 27 -pix_fmt yuv420p -c:a aac -b:a 96k -movflags +faststart docs/assets/video/<출원번호>.mp4
   ```
