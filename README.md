@@ -11,3 +11,8 @@
 ## 문서의달인 (사내 문서 서식 도구)
 
 별도 저장소 [kimjs3176-prog/docmaster](https://github.com/kimjs3176-prog/docmaster)로 옮겼습니다.
+
+## 모아 키보드 (태블릿용 안드로이드 키보드)
+
+`keyboard/` — 갤럭시 키보드와 비슷하게 쓰는 태블릿용 한글·영문 키보드 앱입니다.
+설치·빌드 방법은 [`keyboard/README.md`](keyboard/README.md)를 참고하세요. (GitHub Pages 배포와는 무관합니다)
