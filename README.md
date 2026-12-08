@@ -8,11 +8,10 @@
 
 현재 작업 중인 페이지는 특허 홍보 페이지(`docs/patents.html`)입니다.
 
-## 문서의달인 (사내 문서 서식 도구)
+## 옮겨 간 작업
 
-별도 저장소 [kimjs3176-prog/docmaster](https://github.com/kimjs3176-prog/docmaster)로 옮겼습니다.
+이 저장소에는 홍보 페이지만 둡니다. 다른 작업은 아래 저장소로 옮겼습니다.
 
-## 모아 키보드 (태블릿용 안드로이드 키보드)
-
-`keyboard/` — 갤럭시 키보드와 비슷하게 쓰는 태블릿용 한글·영문 키보드 앱입니다.
-설치·빌드 방법은 [`keyboard/README.md`](keyboard/README.md)를 참고하세요. (GitHub Pages 배포와는 무관합니다)
+- 문서의달인(사내 문서 서식 도구): [kimjs3176-prog/docmaster](https://github.com/kimjs3176-prog/docmaster)
+- 모아 키보드(태블릿용 안드로이드 키보드): [kimjs3176-prog/moa-keyboard](https://github.com/kimjs3176-prog/moa-keyboard)
+- 홍보 영상 제작 소스: [kimjs3176-prog/video-production](https://github.com/kimjs3176-prog/video-production)
