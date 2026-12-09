@@ -8,6 +8,11 @@
 
 현재 작업 중인 페이지는 특허 홍보 페이지(`docs/patents.html`)입니다.
 
+## 동영상 편집기 (IMG.LY)
+
+`video-editor/` — IMG.LY CE.SDK 1.88.0 동영상 편집기 스타터 키트(TypeScript·Vite)에 다크 테마와 민트 강조색, 브랜드 색 견본을 넣은 웹 앱입니다. `cd video-editor && npm install && npm run dev` 후 http://localhost:5173 을 엽니다.
+라이선스 키가 없어도 동작하지만 내보낸 영상에 워터마크가 들어갑니다. 키는 `video-editor/.env.local`에 `VITE_CESDK_LICENSE=…`로 넣습니다.
+
 ## 문서의달인 (사내 문서 서식 도구)
 
 `docmaster/` — 문서 잘 쓰는 직원의 HWPX 서식을 분석해 직원별 대표 템플릿과 AI 초안을 만드는 Windows 프로그램입니다.
