@@ -1,6 +1,0 @@
-{
-  "name": "food-tech-2026-video",
-  "private": true,
-  "description": "식품 기술거래·이전 지원사업 소개영상(2026 주요 성과 포함) 렌더링 소스",
-  "dependencies": { "three": "0.170.0", "playwright": "*" }
-}

@@ -1,8 +1,0 @@
-node_modules/
-site/fonts/
-site/jsm/
-site/three.module.min.js
-*.wav
-seg*.mp4
-snaps/
-out/
