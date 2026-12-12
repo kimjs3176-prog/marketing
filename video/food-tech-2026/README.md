@@ -64,3 +64,11 @@ ffmpeg -i video.mp4 -i music.wav -map 0:v -map 1:a -c:v copy -c:a aac -b:a 256k 
 cd narration && python3 build.py script.txt
 ```
 (`n00.npy`…와 `durs.json`이 만들어지고, 각 줄이 장면 안에 들어가는지 `room`으로 보여 줍니다. 합성에는 `uvx`와 `edge-tts`가 필요합니다.)
+
+### Supertonic 3 음성(F1)으로 만들기
+
+슈퍼톤의 공개 모델 Supertonic 3(`pip install supertonic`, 가중치 BigScience Open RAIL-M)의 여성 음성 F1, 생성 단계 40으로 같은 대본을 읽습니다. `//`에서 문장을 나눠 따로 합성하고 그 사이에 0.6초를 쉬며, `/`는 쉼표로 바꿔 읽힙니다(단어 경계 시각을 주지 않는 모델이라 강조 `[ ]`는 쉼표 위치로만 살립니다).
+
+```bash
+python3 narration/build_st.py narration/script.txt OUT_DIR
+```
