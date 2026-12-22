@@ -12,7 +12,7 @@ const SERIES = [
   { no: 1, href: 'patents.html',   date: '2026.10.26', institute: 'horti',  title: '천연물 × 유산균 발효 바이오소재', topics: '면역 · 항산화 · 장-뇌 건강' },
   { no: 2, href: 'patents-2.html', date: '2026.11.23', institute: 'animal', title: '기후변화 대응 한우 사료 첨가제', topics: '메탄 저감 · 고온 스트레스 저감' },
   { no: 3, href: 'patents-3.html', date: '2026.12.07', institute: 'agri',   title: '농축산물 가공·품질판정 자동화', topics: '과일 전처리 자동화 · AI 소고기 등급판정' },
-  { no: 4, href: 'patents-4.html', date: '2026.12.21', institute: 'agri',   title: '농산물 고부가 가공', topics: '도라지 기능성분 증진 · 홍시음료 분말화' },
+  { no: 4, href: 'patents-4.html', date: '2026.12.21', institute: 'crop',   title: '농산물 고부가 가공', topics: '도라지 기능성분 증진 · 홍시음료 분말화' },
 ];
 
 const REPORT = no => 'https://atipsum.lovable.app/?patent=' + no;
